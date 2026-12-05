@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Side-by-side + numeric diff report of result vs reference.
+
+  python3 scripts/compare.py reference.jpg result.png out_prefix [--guides]
+
+Writes <prefix>.png (full), <prefix>_small.png (1/3 size), <prefix>_report.json
+and prints a table.  Status: OK within tolerance, FIX = change params.json and
+re-render, INFO = expected to differ (different brand / car / shadow).
+"""
+import sys, os, json, argparse
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from PIL import Image, ImageDraw, ImageFont
+from measure_ref import measure
+
+
+def hx(c):
+    c = c.lstrip('#'); return [int(c[i:i + 2], 16) for i in (0, 2, 4)]
+
+
+def cdist(a, b):
+    return sum(abs(x - y) for x, y in zip(hx(a), hx(b)))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('ref'); ap.add_argument('res'); ap.add_argument('prefix')
+    ap.add_argument('--guides', action='store_true')
+    n = ap.parse_args()
+    ra, rb = Image.open(n.ref).convert('RGB'), Image.open(n.res).convert('RGB')
+    rows = []
+    size_ok = ra.size == rb.size
+    rows.append(('canvas size', ra.size, rb.size, 'OK' if size_ok else 'FIX'))
+    if not size_ok:
+        rb = rb.resize(ra.size)
+        rb.save('/tmp/_cmp_resized.png')
+        res_path = '/tmp/_cmp_resized.png'
+    else:
+        res_path = n.res
+    ns = n.res.rsplit('.', 1)[0] + '_noshadow.png'
+    if os.path.exists(ns):          # measure geometry without the (intentional) extra shadow
+        res_path = ns
+        if Image.open(ns).size != ra.size:
+            Image.open(ns).convert('RGB').resize(ra.size).save('/tmp/_cmp_ns.png'); res_path = '/tmp/_cmp_ns.png'
+    A, B = measure(n.ref), measure(res_path)
+    W = A['width']
+    s = W / 1440.0
+
+    def row(name, a, b, tol, info=False):
+        diff = None
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            diff = round(b - a, 1)
+            st = 'INFO' if info else ('OK' if abs(diff) <= tol else 'FIX')
+        else:
+            st = 'INFO'
+        rows.append((name, a, b, st if st != 'INFO' or info else st, diff, tol))
+
+    rows.append(('background', A['bg'], B['bg'], 'OK' if cdist(A['bg'], B['bg']) <= 6 else 'FIX'))
+    if 'block' in A and 'block' in B:
+        row('block height px', A['block']['height'], B['block']['height'], 4 * s)
+        row('block corner radius px', A['block']['radius'], B['block']['radius'], 8 * s)
+        rows.append(('block colour (must = car body)', A['block']['color'], B['block']['color'], 'INFO'))
+    else:
+        rows.append(('top block', 'block' in A, 'block' in B, 'FIX'))
+    ba, bb = A['bands'], B['bands']
+    rows.append(('content bands', len(ba), len(bb), 'OK' if len(ba) == len(bb) else 'FIX'))
+    if ba and bb:
+        a0, b0 = ba[0], bb[0]
+        row('brand row centre y', a0['cy'], b0['cy'], 6 * s)
+        row('brand row height', a0['h'], b0['h'], 14 * s)
+        row('brand row centre x', a0['cx'], b0['cx'], 6 * s)
+        row('brand row width (differs by name length)', a0['w'], b0['w'], 0, info=True)
+        sa, sb = a0.get('segments', []), b0.get('segments', [])
+        if sa and sb:
+            row('logo height', sa[0]['h'], sb[0]['h'], 0.15 * sa[0]['h'])
+            row('text cap/ink top y', sa[-1]['y0'], sb[-1]['y0'], 6 * s)
+            row('text baseline-ish bottom y', sa[-1]['y1'], sb[-1]['y1'], 6 * s)
+            if len(sa) >= 3 and len(sb) >= 3:
+                row('gap logo -> slash', sa[1]['x0'] - sa[0]['x1'], sb[1]['x0'] - sb[0]['x1'], 8 * s)
+                row('gap slash -> first word', sa[2]['x0'] - sa[1]['x1'], sb[2]['x0'] - sb[1]['x1'], 8 * s)
+                row('slash height', sa[1]['h'], sb[1]['h'], 8 * s)
+        if 'darkest_color' in a0 and 'darkest_color' in b0:
+            rows.append(('text colour', a0['darkest_color'], b0['darkest_color'], 'OK' if cdist(a0['darkest_color'], b0['darkest_color']) <= 40 else 'FIX'))
+    if 'car' in A and 'car' in B:
+        row('car bottom (tyre) y', A['car']['bottom_dark_y'], B['car']['bottom_dark_y'], 6 * s)
+        row('car+graphic band width % of canvas', A['car']['band_w_pct'], B['car']['band_w_pct'], 3)
+        row('car band left x', A['car']['band_x0'], B['car']['band_x0'], 0.03 * W)
+        row('car band right x', A['car']['band_x1'], B['car']['band_x1'], 0.03 * W)
+    if 'graphic_top' in A and 'graphic_top' in B:
+        row('brand graphic top y (INFO: wordmark is flatter than a logo)', A['graphic_top']['y'], B['graphic_top']['y'], 0, info=True)
+        row('brand graphic centre x', A['graphic_top']['cx'], B['graphic_top']['cx'], 0.06 * W, info=True)
+        row('brand graphic top width (wordmark vs reference logo)', A['graphic_top']['x1'] - A['graphic_top']['x0'], B['graphic_top']['x1'] - B['graphic_top']['x0'], 0, info=True)
+    # side by side
+    gap = 60
+    c = Image.new('RGB', (ra.width * 2 + gap * 3, ra.height + gap * 2 + 40), (255, 255, 255))
+    c.paste(ra, (gap, gap + 40)); c.paste(rb, (ra.width + 2 * gap, gap + 40))
+    dr = ImageDraw.Draw(c)
+    try:
+        f = ImageFont.load_default(size=44)
+    except TypeError:
+        f = ImageFont.load_default()
+    dr.text((gap, 20), 'Reference', fill=(0, 0, 0), font=f)
+    dr.text((ra.width + 2 * gap, 20), 'Result', fill=(0, 0, 0), font=f)
+    if n.guides:
+        ys = [A.get('block', {}).get('height')] + [b['y0'] for b in ba] + [A.get('car', {}).get('bottom_dark_y')]
+        for y in ys:
+            if y:
+                dr.line([(0, y + gap + 40), (c.width, y + gap + 40)], fill=(255, 0, 0), width=2)
+    c.save(n.prefix + '.png')
+    c.resize((c.width // 3, c.height // 3), Image.LANCZOS).save(n.prefix + '_small.png')
+    out = []
+    print('%-52s %-14s %-14s %-6s %s' % ('item', 'reference', 'result', 'status', 'diff (tol)'))
+    for r_ in rows:
+        name, a, b, st = r_[:4]
+        diff = r_[4] if len(r_) > 4 else ''
+        tol = r_[5] if len(r_) > 5 else ''
+        print('%-52s %-14s %-14s %-6s %s %s' % (name, a, b, st, diff, ('(±%.0f)' % tol) if tol != '' and st != 'INFO' else ''))
+        out.append({'item': name, 'ref': a, 'res': b, 'status': st, 'diff': diff})
+    fix = [o['item'] for o in out if o['status'] == 'FIX']
+    json.dump({'rows': out, 'fix': fix, 'ref': A, 'res': B}, open(n.prefix + '_report.json', 'w'), indent=1, default=str)
+    print('\nFIX list:', fix if fix else 'none  -> layout matches within tolerance')
+
+
+if __name__ == '__main__':
+    main()
