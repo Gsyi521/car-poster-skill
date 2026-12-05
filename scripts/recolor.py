@@ -102,20 +102,49 @@ def main():
     dab = np.sqrt((lab[..., 1] - mid[1]) ** 2 + (lab[..., 2] - mid[2]) ** 2)
     w = np.clip(1 - dab / n.chroma_radius, 0, 1) ** 0.7
     w *= np.clip((95 - lab[..., 0]) / 25, 0, 1)       # highlights stay
-    w *= np.clip((lab[..., 0] - 28) / 22, 0, 1)       # blacks stay
+    # blacks (tyres, trim, glass) stay - but for a DARK paint (black/carbon) the protection must sit
+    # below the paint's own lightness, otherwise the body cannot reach the target
+    lb = min(28.0, max(0.0, min(mid[0], tl[0]) - 12))
+    ramp = max(5.0, min(22.0, min(mid[0], tl[0]) - lb))
+    w *= np.clip((lab[..., 0] - lb) / ramp, 0, 1)
     w *= (arr[..., 3] > 0)
     if meta.get('wheels') and not n.no_protect_wheels:
         yy, xx = np.mgrid[0:H, 0:W]
         for cx, cy, r in meta['wheels']:
             w[((xx - cx) ** 2 + (yy - cy) ** 2) <= (r * 0.98) ** 2] = 0
-    new = lab.copy()
-    new[..., 0] += w * (tl[0] - mid[0])
-    new[..., 1] += w * (tl[1] - mid[1])
-    new[..., 2] += w * (tl[2] - mid[2])
-    out = arr.copy()
-    out[..., :3] = lab2rgb(new)
-    out = out.astype(np.uint8)
-    got = sample(out.astype(np.float32), box)
+    if use_median:
+        ws = 1.0
+    else:
+        x0_, y0_, x1_, y1_ = box
+        ws = float(np.median(w[y0_:y1_, x0_:x1_][arr[y0_:y1_, x0_:x1_, 3] > 200])) if True else 1.0
+    ws = max(ws, 0.3)
+    shift = (tl - mid) / ws
+    best = None
+    for it in range(12):                                # iterate until the sample lands on the target
+        new = lab.copy()
+        new[..., 0] += w * shift[0]
+        new[..., 1] += w * shift[1]
+        new[..., 2] += w * shift[2]
+        out = arr.copy()
+        out[..., :3] = lab2rgb(new)
+        out = out.astype(np.uint8)
+        if use_median:
+            m2 = (out[..., 3] > 200)
+            yy2, xx2 = np.mgrid[0:H, 0:W]
+            for cx, cy, r in meta.get('wheels') or []:
+                m2 &= ((xx2 - cx) ** 2 + (yy2 - cy) ** 2) > (r * 1.05) ** 2
+            m2 &= yy2 < (meta.get('sill_y') or 0.82 * H)
+            g_ = np.median(out[m2][:, :3].astype(np.float32), 0)
+        else:
+            g_ = sample(out.astype(np.float32), box)
+        err = tl - rgb2lab(g_[None].astype(np.float64))[0]
+        d_ = np.abs(tgt - np.round(g_)).sum()
+        if best is None or d_ < best[0]:
+            best = (d_, out.copy(), g_.copy())
+        if d_ == 0:
+            break
+        shift = shift + err / ws
+    _, out, got = best
     Image.fromarray(out).save(n.dst)
     meta['body_hex'] = hx(got)
     json.dump(meta, open(n.dst.rsplit('.', 1)[0] + '.meta.json', 'w'), indent=1)

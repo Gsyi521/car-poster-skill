@@ -42,7 +42,14 @@ Work in a scratch folder, e.g. `work/<car>/`, with `assets/` inside it.
    cap height measured from the reference.
 6. **Car = flat, clean side view of THIS car** (same colour, wheels, facing the same way as the
    reference), background removed, sitting on the poster's flat background.
-7. Always finish with the side-by-side compare and fix every `FIX` row (max ~4 rounds).
+7. **Output must be sharp and anti-aliased - no jaggies anywhere.** The user spotted staircase
+   steps on a Porsche front lip. The car must be DOWNSAMPLED onto the poster, never drawn at 1:1 or
+   upscaled: upscale the generated image to >= 2x first (`upscale.py`, Real-ESRGAN), cut it out with
+   the soft sub-pixel matte (`cutout.py`, never a binary mask), and let `compose.py` resize with
+   premultiplied LANCZOS (it sharpens colour only, never alpha; vector layers are 4x supersampled).
+   Zoom-check the lowest edges (front lip/splitter, sills, diffuser) and the wheels at 4x
+   (`cmp_edges.png`); compare.py FIXes `car source px / poster px < 1.5` and stair-steps p95 > 0.25 px.
+8. Always finish with the side-by-side compare and fix every `FIX` row (max ~4 rounds).
 
 ## Inputs
 | name | meaning |
@@ -96,13 +103,19 @@ giving the photo as reference image. Prompt template (fill the <>):
 
 Aspect 16:9. Check: same facing as the reference (flip horizontally with PIL if not), whole car
 in frame, wheels/colour sensible. Regenerate if the car is cropped, 3/4 view or has a busy
-background. Then cut it out:
+background. Then upscale it (rule 7) and cut it out at the high resolution:
 ```
-python3 scripts/cutout.py work/car_gen.jpg work/assets/car_cut.png        # writes car_cut.meta.json + car_cut_check.png
+python3 scripts/upscale.py work/car_gen.jpg work/car_gen_hr.png --scale 2 [--download]   # Real-ESRGAN x4 -> 2x
+python3 scripts/cutout.py work/car_gen_hr.png work/assets/car_cut.png     # writes car_cut.meta.json + car_cut_check.png
 ```
+`upscale.py` uses the Real-ESRGAN ONNX model (`realesr-general-x4v3`, ~5 MB, needs `onnxruntime`);
+`--download` fetches it into `models/` once. Without it, it falls back to LANCZOS + unsharp mask (still
+fixes the jaggies, a bit softer). The cut-out should be >= 2000 px wide (cutout.py warns otherwise).
+`cutout.py` makes a soft alpha matte on the edge ring (colour un-mixing against the measured studio
+background, no white fringe); `--hard-alpha` is the old jagged binary mask - do not use it.
 Open `car_cut_check.png` (magenta background): no white halo, tyres whole, ground shadow gone,
-sill/bumper not clipped. If the sill line was mis-detected pass `--sill-y N` / `--ground-y N`
-(source pixels), wheels with `--wheels cx,cy,r cx,cy,r`, or `--bg-tol 12` for greyish backgrounds.
+sill/bumper not clipped, and zoom the front lip / lowest edges: they must be smooth (no steps). If the sill line was mis-detected pass `--sill-y N` / `--ground-y N`
+(pixels of the image you pass in, i.e. the upscaled one), wheels with `--wheels cx,cy,r cx,cy,r`, or `--bg-tol 12` for greyish backgrounds.
 (`rembg` can be used instead for non-white backgrounds - then write the meta by hand.)
 
 **d) Paint colour correction (rule 2).** Image generators drift (e.g. pale blue comes out mint).
@@ -116,7 +129,8 @@ came out right) do not recolour: `python3 scripts/recolor.py assets/car_cut.png 
 (or `--target` omitted) copies the car and records the body colour as `body_hex` (median of all body
 pixels, wheels excluded - robust on glossy/carbon bodies where one door box varies a lot; the same
 `--sample median` option works together with `--target`). Otherwise it Lab-shifts only body pixels (wheels, tyres, black trim, glass-black, highlights are
-protected) so a flat door area lands exactly on the target, prints before/after, and writes
+protected; for dark paints the black protection moves below the paint's lightness) and iterates
+until a flat door area lands exactly on the target, prints before/after, and writes
 `body_hex` into `car_final.meta.json` -> the top block uses `"color": "auto"`.
 Check the result visually (wheels must keep their own colour).
 
@@ -161,6 +175,7 @@ wordmark occlusion / roof overlap / logo size.)
 python3 scripts/compare.py ref.jpg work/out.png work/cmp [--guides]
 ```
 Writes `cmp.png`, `cmp_small.png` (side-by-side), `cmp_shadow.png` (shadow zoom, ref above result),
+`cmp_edges.png` (4x zoom of front lip / rear lower edge / front tyre, ref above result - look at it for jaggies),
 `cmp_report.json`, prints a table with FIX / OK / INFO. Use a NEW prefix every round (cmp1, cmp2 ...)
 and new names for every crop you view: the image viewer shows a cached picture when the path is unchanged. Then VIEW `cmp_small.png` and crops of the brand row and car at full size,
 and walk the checklist:
@@ -173,7 +188,7 @@ and walk the checklist:
 | brand-row centre y / x | +-6 px |
 | logo height, slash height | +-8 px (logo +-15 %) |
 | gap logo->slash, slash->text | +-8 px |
-| text cap-height top/bottom y | +-6 px |
+| text cap-height top / baseline y (word without descender) | +-6 px |
 | text colour | close (sum RGB diff <= 40) |
 | car tyre-bottom y | +-6 px |
 | car width / left / right | +-3 % of canvas |
@@ -181,6 +196,7 @@ and walk the checklist:
 | shadow = flat hard-edged band, colour, bottom edge, tips like the reference; nothing below the tyre line | compare.py rows + view `*_shadow.png` (ref above, result below, ends zoomed) |
 | logo width ratio <= 2.0 (oval crest) | compare.py |
 | wordmark: not hidden by wing (first/last letter <= 35 %), roof overlap 35 +-15 px | compare.py |
+| car source px / poster px >= 1.5; lower-edge stair-steps p95 <= 0.25 px; `cmp_edges.png` smooth | compare.py + visual |
 | wordmark official, not recoloured reference logo; car faces same way | visual |
 
 INFO rows (row width, graphic footprint, block colour) are expected to differ. For every `FIX`
@@ -188,13 +204,23 @@ or visual miss: edit `params.json` (or redo a step 2 asset), re-render, re-compa
 the FIX list is empty and the visual checklist passes; after 4 rounds report what remains.
 
 ## Step 5 - outputs
-* `<name>_wallpaper.png` (same size as the reference) and `compare_small.png` (and `compare.png`).
+* `<name>_wallpaper.png` (same size as the reference), `compare_small.png` (and `compare.png`),
+  `shadow_compare.png` (= `cmp_shadow.png`) and `edge_zoom.png` (= `cmp_edges.png`).
 * Report to the user: files, layout spec used, colours (block hex = body hex, text hex), logo/
   wordmark sources, font, rounds and fixes, and honest remaining differences (wordmark flatter
   than the reference graphic, crest not round, AI-generated car details, name length).
 
 ## Pitfalls
 * Image tool returned a mint/grey car for a blue car -> always run `recolor.py`.
+* Jagged front lip / sills -> the car was cut out at generator resolution or with a hard mask:
+  rerun `upscale.py` + `cutout.py` (soft matte). Never sharpen the alpha channel.
+* Upscaling can shift a dark paint slightly (ESRGAN adds contrast): if the block colour must stay a
+  value the user already approved, pass it as `--target` so body and block land on it exactly.
+* Titles with descenders (p, g, y): compare.py takes the baseline from a word without descender;
+  italic words can merge into one measured segment - that is fine.
+* Open-top cars (roadster/spider): the "roof" for the wordmark overlap is the top of the windscreen
+  frame / roll hoops; compose.py's `overlap_px_at_roof` measures the central 50 % of the wordmark,
+  so check visually that the hoops, not just the windscreen, cover the letters about as in the reference.
 * Car cropped by the generator or facing the wrong way -> regenerate / flip first.
 * Wordmark SVG from a logo site includes a white background or a trademark symbol -> view it,
   use `prep_asset.py` (bg strip) or another source file.

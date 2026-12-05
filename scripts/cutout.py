@@ -4,9 +4,12 @@
   python3 scripts/cutout.py car_gen.jpg assets/car_cut.png [--bg-tol 7] [--sill-y N]
                             [--wheels cx,cy,r cx,cy,r] [--no-ground-cut]
 
-Steps: flood-fill the white background from the corners -> alpha; keep the
-largest blob; remove the generator's ground shadow (everything below the sill
-line except the tyre discs); light edge clean-up.
+Run scripts/upscale.py first (input >= 2x the size the car gets on the poster), then:
+flood-fill the white background from the corners -> mask; keep the largest blob;
+remove the generator's ground shadow (everything below the sill line except the
+tyre discs); then a SOFT sub-pixel alpha matte on the edge ring (colour un-mixing
+against the measured studio background) so edges are anti-aliased and free of white
+fringe.  --hard-alpha restores the old binary mask (jagged, do not use).
 Writes  <out>.png  and  <out>.meta.json  with the geometry other scripts reuse
 (coordinates are pixels of the cropped output PNG):
   wheels [[cx,cy,r],..], sill_y, width, height
@@ -98,7 +101,8 @@ def main():
     ap.add_argument('--wheels', nargs='*', help='cx,cy,r per wheel (source px), overrides detection')
     ap.add_argument('--wheel-r-frac', type=float, default=0.078, help='tyre radius / car length if estimated')
     ap.add_argument('--no-ground-cut', action='store_true')
-    ap.add_argument('--edge-erode', type=int, default=2)
+    ap.add_argument('--edge-erode', type=int, default=0, help='erode the binary mask first (px); the soft matte normally makes this unnecessary')
+    ap.add_argument('--hard-alpha', action='store_true', help='old behaviour: binary mask + 3x3 blur (jagged edges!)')
     n = ap.parse_args()
 
     img = cv2.imread(n.src)
@@ -121,6 +125,7 @@ def main():
         wheels = [[float(v) for v in s.split(',')] for s in n.wheels]
     print('detected ground_y=%d sill_y=%d wheels=%s' % (ground_y, sill_y, [[round(v, 1) for v in wv] for wv in wheels]))
 
+    keep = np.ones((h, w), bool)
     if not n.no_ground_cut:
         yy, xx = np.mgrid[0:h, 0:w]
         keep = np.zeros((h, w), bool)
@@ -151,23 +156,45 @@ def main():
             alpha[lab == i] = 255
     if n.edge_erode:
         alpha = cv2.erode(alpha, np.ones((n.edge_erode,) * 2, np.uint8))
-    # de-fringe: colours of the edge ring come from the nearest interior pixels (no white halo)
+    # de-fringe: F = colours of the nearest interior pixels, extended outwards over the edge ring
     core = (cv2.erode(alpha, np.ones((5, 5), np.uint8)) > 250).astype(np.float32)
-    filled = img[..., ::-1].astype(np.float32).copy()
-    ring = core < 1
-    # iterative averaging fill
     acc = img[..., ::-1].astype(np.float32) * core[..., None]
     cnt = core.copy()
-    for _ in range(5):
-        k3 = np.ones((3, 3), np.float32)
+    k3 = np.ones((3, 3), np.float32)
+    for _ in range(7):
         a2 = cv2.filter2D(acc, -1, k3, borderType=cv2.BORDER_CONSTANT)
         c2 = cv2.filter2D(cnt, -1, k3, borderType=cv2.BORDER_CONSTANT)
         newm = (cnt == 0) & (c2 > 0)
         acc[newm] = a2[newm] / c2[newm][:, None]
         cnt[newm] = 1
-    filled[ring] = acc[ring]
-    img = filled[..., ::-1].astype(np.uint8)
-    alpha = cv2.GaussianBlur(alpha, (3, 3), 0)
+    I = img[..., ::-1].astype(np.float32)
+    F = np.where(cnt[..., None] > 0, acc, I)
+    A = alpha > 127
+    if n.hard_alpha:
+        rgb = np.where(core[..., None] > 0, I, F)
+        alpha = cv2.GaussianBlur(alpha, (3, 3), 0)
+    else:
+        # SOFT, sub-pixel alpha matte on the edge ring (anti-aliasing at the source):
+        # with the known studio background colour Bc and the interior colour F, a mixed edge pixel
+        # I = a*F + (1-a)*Bc  ->  a = <I-Bc, F-Bc> / |F-Bc|^2 .  Low-contrast edges fall back to a
+        # smoothed mask. Then the edge colour is un-mixed (no white fringe).
+        bgm = m[1:-1, 1:-1] > 0
+        Bc = np.median(I[bgm], 0) if bgm.any() else np.array([255., 255., 255.])
+        dil = cv2.dilate(A.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        ero = cv2.erode(A.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=2) > 0
+        allowed = dil & (keep if not n.no_ground_cut else True)
+        band = allowed & ~ero
+        FB = F - Bc
+        den = (FB ** 2).sum(2)
+        am = np.clip(((I - Bc) * FB).sum(2) / np.maximum(den, 1), 0, 1)
+        smooth = cv2.GaussianBlur(A.astype(np.float32), (0, 0), 0.8)
+        am = np.where(den < 35 ** 2, smooth, am)
+        af = np.where(ero, 1.0, np.where(band, am, 0.0)).astype(np.float32)
+        af[~allowed] = 0
+        un = Bc + (I - Bc) / np.maximum(af, 0.05)[..., None]
+        rgb = np.where(ero[..., None], I, np.where((af > 0.6)[..., None], np.clip(un, 0, 255), F))
+        alpha = (af * 255 + .5).astype(np.uint8)
+    img = np.clip(rgb, 0, 255).astype(np.uint8)[..., ::-1]
     ys, xs = np.where(alpha > 10)
     x0, y0, x1, y1 = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
     out = Image.fromarray(np.dstack([img[..., ::-1], alpha])).crop((x0, y0, x1, y1))
@@ -179,6 +206,9 @@ def main():
     chk.alpha_composite(out)
     chk.convert('RGB').save(n.dst.rsplit('.', 1)[0] + '_check.png')
     print('saved', n.dst, out.size, meta)
+    if out.width < 2000:
+        print('WARNING: car cut-out only %d px wide - run scripts/upscale.py on the generated image first '
+              '(the poster draws the car ~1370 px wide; it must be DOWNSAMPLED, never upscaled, or edges get jaggies)' % out.width)
 
 
 if __name__ == '__main__':

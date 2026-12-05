@@ -1,5 +1,22 @@
 # Changelog
 
+## v3
+* **Anti-aliasing / sharpness (new hard rule 7).** Cause of the jagged Porsche front lip: the car was cut out with a
+  binary flood-fill mask at generator resolution (1154 px), drawn UPscaled 1.19x on the poster, and the unsharp mask
+  was applied to the RGBA image, i.e. it re-sharpened the alpha steps.
+* New `scripts/upscale.py`: Real-ESRGAN x4 (ONNX, `--download`) -> LANCZOS to 2x, fallback LANCZOS + unsharp.
+* `cutout.py`: soft sub-pixel alpha matte on the edge ring (un-mixing against the measured studio background,
+  edge colours decontaminated, no white fringe); `--edge-erode` default 0; `--hard-alpha` keeps the old mask;
+  warns if the cut-out is < 2000 px wide.
+* `compose.py`: premultiplied-alpha LANCZOS for car/logo/wordmark, unsharp on colour only, vector layers 4x
+  supersampled (was 2x); writes `car_edge` (lower-silhouette stair-step metric) and `car_source_scale` to `_layout.json`.
+* `compare.py`: FIX rows `car source px / poster px >= 1.5` and `stair-steps p95 <= 0.25 px`; new `<prefix>_edges.png`
+  4x zoom (front lip, rear lower edge, tyre; ref above result).
+* `recolor.py`: dark paints (black/carbon) can now reach the target (black protection moves below the paint
+  lightness) and the shift iterates until the sample equals the target exactly.
+* `compare.py`: text baseline taken from a word without descender (the LaFerrari test 'Aperta' gave a false FIX).
+* SKILL.md: pipeline order upscale -> cutout -> recolor, edge zoom review, open-top roof note, outputs list.
+
 ## v2
 * **Shadow = flat, hard-edged band copied from the reference** (hard rule 4 rewritten). `compose.py`: `shadow.style: "flat"` is the only style
   (colour #1C1C1C, x 1.9 %-95 % of car width, 18 px thick, tapered round tips, shallow bottom arc, bottom edge = detected tyre bottom,

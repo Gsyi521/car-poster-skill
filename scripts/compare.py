@@ -3,7 +3,8 @@
 
   python3 scripts/compare.py reference.jpg result.png out_prefix [--guides]
 
-Writes <prefix>.png (full), <prefix>_small.png (1/3 size), <prefix>_report.json
+Writes <prefix>.png (full), <prefix>_small.png (1/3 size), <prefix>_shadow.png, <prefix>_edges.png
+(4x zoom of front lip / rear lower edge / tyre, ref above result), <prefix>_report.json
 and prints a table.  Status: OK within tolerance, FIX = change params.json and
 re-render, INFO = expected to differ (different brand / car / shadow).
 """
@@ -72,8 +73,12 @@ def main():
         sa, sb = a0.get('segments', []), b0.get('segments', [])
         if sa and sb:
             row('logo height', sa[0]['h'], sb[0]['h'], 0.15 * sa[0]['h'])
-            row('text cap/ink top y', sa[-1]['y0'], sb[-1]['y0'], 6 * s)
-            row('text baseline-ish bottom y', sa[-1]['y1'], sb[-1]['y1'], 6 * s)
+            # words = segments after logo + slash (italic words may merge into one segment).
+            # top = median; baseline = the HIGHEST word bottom, so descenders (p, g, y) are ignored
+            wa, wb = (sa[2:] or sa[-1:]), (sb[2:] or sb[-1:])
+            med = lambda segs, k: sorted(x[k] for x in segs)[len(segs) // 2]
+            row('text cap/ink top y (median of words)', med(wa, 'y0'), med(wb, 'y0'), 6 * s)
+            row('text baseline y (word without descender)', min(x['y1'] for x in wa), min(x['y1'] for x in wb), 6 * s)
             if len(sa) >= 3 and len(sb) >= 3:
                 row('gap logo -> slash', sa[1]['x0'] - sa[0]['x1'], sb[1]['x0'] - sb[0]['x1'], 8 * s)
                 row('gap slash -> first word', sa[2]['x0'] - sa[1]['x1'], sb[2]['x0'] - sb[1]['x1'], 8 * s)
@@ -119,6 +124,31 @@ def main():
                          'OK' if max(wmk['first_letter_hidden_pct'], wmk['last_letter_hidden_pct']) <= 35 else 'FIX', None, 35))
             ov = wmk['overlap_px_at_roof']
             rows.append(('roof overlap of wordmark px (reference ~35 at 1440)', 35, ov, 'OK' if abs(ov - 35 * s) <= 15 * s else 'FIX', ov - 35, 15))
+    # --- sharpness / anti-aliasing of the car's lower edges (front lip, sills, diffuser) ---
+    if os.path.exists(lj):
+        L = json.load(open(lj))
+        ce, scl = L.get('car_edge'), L.get('car_source_scale')
+        if scl is not None:
+            rows.append(('car source px / poster px (>= 1.5: car is downsampled = AA)', '-', scl, 'OK' if scl >= 1.5 else 'FIX', None, 1.5))
+        if ce:
+            rows.append(('car lower-edge stair-steps p95 px (jaggies; <= 0.25)', '-', ce['p95_px'], 'OK' if ce['p95_px'] <= 0.25 else 'FIX', ce['rms_px'], 0.25))
+    # --- edge zoom (front lip / rear lower edge / front tyre bottom), ref above, result below, 4x nearest ---
+    if A.get('car') and B.get('car'):
+        def zooms(img, M):
+            by, x0, x1 = M['car']['bottom_dark_y'], M['car']['band_x0'], M['car']['band_x1']
+            cw_ = x1 - x0
+            boxes = [(x0 - 5, by - 75, x0 + int(.13 * cw_), by + 5), (x1 - int(.13 * cw_), by - 75, x1 + 5, by + 5),
+                     (x0 + int(.16 * cw_), by - 75, x0 + int(.29 * cw_), by + 5)]
+            ims = [img.crop(b_).resize(((b_[2] - b_[0]) * 4, (b_[3] - b_[1]) * 4), Image.NEAREST) for b_ in boxes]
+            row_ = Image.new('RGB', (sum(i.width for i in ims) + 20 * len(ims), max(i.height for i in ims)), (255, 255, 255))
+            xx_ = 0
+            for i in ims:
+                row_.paste(i, (xx_, 0)); xx_ += i.width + 20
+            return row_
+        za, zb = zooms(ra, A), zooms(rb, B)
+        ez = Image.new('RGB', (max(za.width, zb.width), za.height + zb.height + 20), (255, 255, 255))
+        ez.paste(za, (0, 0)); ez.paste(zb, (0, za.height + 20))
+        ez.save(n.prefix + '_edges.png')
     # --- shadow zoom side by side (review crop; every run writes a NEW file name prefix_shadow.png) ---
     if A.get('car') and SA:
         by = A['car']['bottom_dark_y']

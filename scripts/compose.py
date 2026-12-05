@@ -12,7 +12,7 @@ import sys, os, json, glob
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
-SS = 2  # supersampling for the vector-ish layers
+SS = 4  # supersampling for the vector layers (block corners, slash, text, logo, wordmark) -> anti-aliased
 
 
 def hexrgb(h):
@@ -63,6 +63,47 @@ def shear_img(im, k):
     w, h = im.size
     ext = int(abs(k) * h)
     return im.transform((w + ext, h), Image.AFFINE, (1, k, -k * h if k > 0 else 0, 0, 1, 0), resample=Image.BICUBIC)
+
+
+def resize_rgba(im, size):
+    """LANCZOS resize with PREMULTIPLIED alpha (no dark/white fringes on soft edges)."""
+    return im.convert('RGBa').resize(size, Image.LANCZOS).convert('RGBA')
+
+
+def edge_stairs(alpha):
+    """Jaggedness of the car's LOWER silhouette (front lip, sills, diffuser, tyres).
+    Sub-pixel bottom edge per column = coverage-weighted position; residual against a 9-px moving average
+    on smooth (|slope| < 0.6) stretches. A binary/stair-stepped edge gives a saw-tooth (rms ~0.2-0.3 px),
+    an anti-aliased edge stays < ~0.1 px."""
+    a = alpha.astype(np.float32) / 255.0
+    H, W = a.shape
+    yb = np.full(W, np.nan, np.float32)
+    for x in range(W):
+        rows = np.where(a[:, x] > 0.5)[0]
+        if len(rows) < 3:
+            continue
+        r = rows.max()
+        r0, r1 = max(0, r - 3), min(H, r + 5)
+        yb[x] = r0 + a[r0:r1, x].sum()
+    ok = ~np.isnan(yb)
+    res = []
+    k = 9
+    for x in range(k, W - k):
+        seg = yb[x - k // 2:x + k // 2 + 1]
+        if not ok[x - k // 2:x + k // 2 + 1].all():
+            continue
+        d = np.diff(seg)
+        if np.abs(d).max() > 1.2:          # corners / wheel arches: not a long smooth edge
+            continue
+        if abs(seg[-1] - seg[0]) / (k - 1) > 0.6:
+            continue
+        # residual against the straight line through the window (removes the slope)
+        t = np.arange(k) - k // 2
+        p = np.polyfit(t, seg, 1)
+        res.append(seg[k // 2] - p[1])
+    res = np.abs(np.array(res)) if res else np.zeros(1)
+    return {'columns_used': int(len(res)), 'rms_px': round(float(np.sqrt((res ** 2).mean())), 3),
+            'p95_px': round(float(np.percentile(res, 95)), 3)}
 
 
 def tyre_ground_y(car_rgba, box, meta, scale):
@@ -171,7 +212,7 @@ def main():
     logo = Image.open(rel(R['logo'])).convert('RGBA')
     lh = R['logo_height'] * SS
     lw = int(logo.width * lh / logo.height)
-    logo = logo.resize((lw, lh), Image.LANCZOS)
+    logo = resize_rgba(logo, (lw, lh))
     fpath = find_font(R.get('font', 'auto'))
     var = R.get('font_variation', 'Bold Italic')
     size = fit_font_to_cap_height(fpath, var, R['cap_height'] * SS) if 'cap_height' in R else R['text_size'] * SS
@@ -216,7 +257,7 @@ def main():
         wm = wm.crop(wm.getbbox())
         ww = Wm['width'] * SS
         wh = int(wm.height * ww / wm.width * Wm.get('height_scale', 1.0))
-        wm = wm.resize((ww, wh), Image.LANCZOS)
+        wm = resize_rgba(wm, (ww, wh))
         wx = int((Wm.get('center_x', W / 2) * SS) - ww / 2)
         canvas.alpha_composite(wm, (wx, int(Wm['bottom_y'] * SS - wh)))
         wm_geom = (wx / SS, (Wm['bottom_y'] * SS - wh) / SS, ww / SS, wh / SS, np.array(wm.resize((ww // SS, wh // SS), Image.LANCZOS))[..., 3])
@@ -229,9 +270,12 @@ def main():
     cw = Cr['width']
     ch = int(car.height * cw / car.width)
     scale = cw / car.width
-    car = car.resize((cw, ch), Image.LANCZOS)
-    if Cr.get('sharpen', True):
-        car = car.filter(ImageFilter.UnsharpMask(1.2, 40, 2))
+    src_w = car.width
+    car = resize_rgba(car, (cw, ch))
+    if Cr.get('sharpen', True):        # sharpen COLOUR only - sharpening the alpha would re-create jaggies
+        al = car.getchannel('A')
+        car = car.convert('RGB').filter(ImageFilter.UnsharpMask(1.0, 50, 2)).convert('RGBA')
+        car.putalpha(al)
     cx, cby = Cr['x'], Cr['bottom_y']
     box = (cx, cby - ch, cx + cw, cby)
     sa = None if no_shadow else shadow_alpha(P, W, H, box, meta, scale, car)
@@ -246,7 +290,7 @@ def main():
     if sa is not None:   # shadow-free twin used by compare.py for geometry measurements
         base_canvas.alpha_composite(car, (cx, cby - ch))
         base_canvas.convert('RGB').save(out.rsplit('.', 1)[0] + '_noshadow.png')
-    layout = {}
+    layout = {'car_edge': edge_stairs(np.array(car)[..., 3]), 'car_source_scale': round(src_w / cw, 2)}
     if wm_geom is not None:       # how much of the wordmark does the car hide?  (roof overlap is wanted, wing/last letter is not)
         wx_, wy_, ww_, wh_, wa = wm_geom
         ca = np.zeros((H, W), bool)
@@ -269,7 +313,9 @@ def main():
         layout['wordmark']['overlap_px_at_roof'] = int(sub.shape[0] - rows_cov.min()) if len(rows_cov) else 0
         layout['logo'] = {'width': lw // SS, 'height': lh // SS}
     json.dump(layout, open(out.rsplit('.', 1)[0] + '_layout.json', 'w'), indent=1)
-    print('layout', json.dumps(layout.get('wordmark', {})))
+    print('layout', json.dumps(layout.get('wordmark', {})), 'car_edge', layout['car_edge'], 'source/poster', layout['car_source_scale'])
+    if layout['car_source_scale'] < 1.5:
+        print('WARNING: car image is only %.2fx the poster size - run upscale.py + cutout.py for a >= 2x source' % layout['car_source_scale'])
     print('saved', out, canvas.size, 'block', col, 'car box', box)
 
 
