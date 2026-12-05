@@ -53,4 +53,4 @@ python3 scripts/compose.py work/params.json work/out.png
 python3 scripts/compare.py ref.jpg work/out.png work/cmp1 --roof-overlap 30
 ```
 Logos and car liveries are trademarks of their owners; the example is a fan-art test.
-Fonts are not shipped: download free fonts (e.g. Barlow Condensed, SIL OFL) as described in SKILL.md.
+Fonts are not shipped: download free fonts (e.g. EB Garamond, SIL OFL) as described in SKILL.md.

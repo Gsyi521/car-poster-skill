@@ -46,16 +46,22 @@ folder. Work in a scratch folder, e.g. `work/<team>/`, with `assets/` and `fonts
    (`--map "#fff=#000000"`); keep brand colours (red/yellow) as they are. Height = reference logo
    height within +15 % (stacked lockups need the upper end to stay legible).
 4. **Roof lettering = exactly what the user asked for**, official form: an official wordmark SVG of the
-   named brand, or - for a model name / plain word - text in a typeface that fits the team identity,
-   with a free/OFL font (state font + licence). Same colour as the reference lettering, same CAP HEIGHT
+   named brand, or - for a model name / plain word - text in a typeface that IMITATES THE REFERENCE LETTERING
+   (the user's preference: "仿照图一"; e.g. the reference's Mercedes-Benz high-contrast serif -> a free/OFL serif
+   such as EB Garamond; pick by rendering candidates at the reference cap height and comparing width, ink
+   density and glyph shapes), with a free/OFL font (state font + licence). Only if the reference lettering is a
+   neutral/generic face and the user wants a team look, use a face matching the team identity. Same colour as the reference lettering, same CAP HEIGHT
    as the reference lettering (measure the capital letter top to baseline), same occlusion: the car's
    top covers the bottom of the letters by the reference amount (`--roof-overlap`). Never a recoloured
    copy of the reference's brand lettering.
-5. **Open-wheel / low cars (F1, IndyCar, LMP):** the "roof" is the halo / cockpit / engine cover; the
-   airbox and fins stick up much higher. Keep every letter legible: put the bottom of the lettering
-   behind the halo/engine-cover line so it overlaps by the reference amount, and if the airbox would
-   hide part of a letter, shift `center_x` (to the cockpit side) or change the size until compose's
-   `layout` line shows first/last letter hidden <= 15 % and total hidden <= 15 %. Report the shift.
+5. **Open-wheel / low cars (F1, IndyCar, LMP):** the airbox / engine intake and fins stick up much higher than
+   the halo and cockpit. The user's preference: **centre the lettering horizontally over the tallest element
+   (the airbox / intake mouth), sitting on top of it, with the airbox top covering the bottom of the letters by
+   the reference amount (`--roof-overlap`, ~30 px at 1440 wide)** - like the reference's roof covering its
+   lettering. Only the bottoms are covered, every letter stays legible (compose's `layout` line:
+   first/last letter hidden <= 15 %, total <= 15 %). Find the airbox centre from the car's alpha profile
+   (highest columns), set `wordmark.center_x` to it and tune `bottom_y` (baseline) until `overlap_px_at_roof`
+   equals the reference overlap. (Replaces the older "shift sideways to avoid the airbox" rule.)
 6. **Shadow = copy the reference's shadow EXACTLY**: flat, solid, hard-edged single-colour band (no blur,
    no gradient, no lighter ring), bottom edge flush with the tyre line, nothing below it; colour and
    left/right tips as fractions of the car width from `measure_ref.py`. (`shadow.style: "flat"` only.)
@@ -94,11 +100,14 @@ View it on the grey background; compare with the user's logo reference (same loc
 **b) Roof lettering.** Either an official wordmark
 (`prep_asset.py wordmark.svg wordmark.png`, then `wordmark.image`) or text:
 ```
-curl -L -o work/fonts/BarlowCondensed-Bold.ttf https://github.com/google/fonts/raw/main/ofl/barlowcondensed/BarlowCondensed-Bold.ttf
+curl -L -o work/fonts/EBGaramond.ttf "https://github.com/google/fonts/raw/main/ofl/ebgaramond/EBGaramond%5Bwght%5D.ttf"
 ```
-`wordmark: {"text": "RB20", "font": "fonts/BarlowCondensed-Bold.ttf", "cap_height": <ref cap>, "color": <ref>}`.
-Pick a face matching the team (bold condensed sans for Red Bull/F1 style, geometric sans for
-ORACLE-like, serif if the reference uses one for the same role and the team has no style). Free fonts only.
+`wordmark: {"text": "RB20", "font": "fonts/EBGaramond.ttf", "font_weight": 450, "cap_height": <ref cap>, "color": <ref>, "center_x": ..., "bottom_y": <baseline>}`
+(`font_weight` = numeric weight of a variable font; `font_variation` = a named style instead).
+Choose the face by imitating the reference lettering: render the same word in 8-10 free serif/sans candidates at
+the reference cap height, compare ink width and ink density with the reference word and look at the glyphs
+(M, e, r, B, z, R, 2, 0). Reference `Mercedes-Benz` (width 1335 px at cap 150, ink density 0.24) -> EB Garamond
+wght 450 (1315 px, 0.24; SIL OFL). State font + licence in the report. Free fonts only.
 
 **c) Team-name font**: bold italic sans as in the reference (compose auto-finds Open Sans Bold Italic).
 
@@ -111,7 +120,11 @@ python3 scripts/upscale.py work/car_gen.jpg work/car_gen_hr.png --scale 4 [--dow
 python3 scripts/cutout.py work/car_gen_hr.png work/assets/car_cut.png
 python3 scripts/recolor.py work/assets/car_cut.png work/assets/car_final.png --sample-only
 ```
-Look at `car_cut_check.png` (magenta): no halo, wings/tyres whole, generator shadow gone. A livery is
+`cutout.py` also clears ENCLOSED white background (`--fill-holes`, default on): the cockpit / halo opening, the
+gap between the front tyre and the wing/floor, rear-wing slots, the airbox mouth. It prints `hole cleared: ...`.
+Look at `car_cut_check.png` (magenta) at full resolution and zoom every gap (front end, cockpit, under the
+floor, rear wing): no halo, wings/tyres whole, generator shadow gone, NO WHITE left inside the car, no white
+livery text (ORACLE, Mobil 1, tyre print) removed. Tune `--hole-white` / `--hole-min-thickness` if needed. A livery is
 not recoloured (`--sample-only`), unless the generator drifted from the real colour.
 
 ## Step 3 - compose
@@ -142,13 +155,18 @@ against the reference by hand.
 `<team>_wallpaper.png` (reference size), `compare_small.png`, `compare.png`, `shadow_compare.png`,
 `edge_zoom.png`. Report: colours (block hex + source, text hex, lettering hex), logo/wordmark/font
 sources + licences, rounds and fixes, honest deviations (lettering narrower than a long reference word,
-off-centre shift for an airbox, AI-generated livery details).
+narrower lettering than a long reference word, AI-generated livery details).
 
 ## Pitfalls
+* White left INSIDE the car (cockpit/halo opening, gap between tyre and front wing/diffuser, rear-wing slot, airbox mouth):
+  enclosed background survives the outer flood fill; `cutout.py` clears it by default (`--fill-holes`). Always check
+  `car_cut_check.png` zoomed; a vanished white livery panel means raise `--hole-min-thickness` or `--no-fill-holes`.
 * White-on-navy lockup on a grey row: strip the panel and `--map` white -> dark, otherwise white text vanishes.
 * compare's "darkest colour" is the logo; the title colour check uses the word segments (`text_color`).
 * Thin F1 parts (front wing, floor edge, wheel tethers): use `--scale 4` upscale or the stair-step metric
   may FIX at ~0.26 px.
 * Lettering words with descenders/serifs: measure cap height on a capital without descender.
+* Short lettering (4 chars like RB20) is much narrower than a long reference word at the same cap height: keep the
+  cap height, centre it over the airbox (rule 5) and mention the width difference in the report.
 * The reference shadow colour differs per reference (BMW #1C1C1C, AMG team #1E1E1E): always take it from `measure_ref.py`.
 * Viewer caches images by path: new file names for every crop.

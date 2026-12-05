@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1
+* `cutout.py` (shared with car skill v3.1): `--fill-holes` default on - enclosed white background (cockpit/halo, tyre-to-front-wing gap, rear-wing slot, airbox mouth) becomes transparent; thin white livery text is kept (thickness test). Skill: cut-out step + pitfall.
+* Lettering style: imitate the reference lettering's typeface (user preference). Tested: reference serif `Mercedes-Benz` -> EB Garamond (SIL OFL) wght 450 for `RB20`; `wordmark.font_weight` (numeric variable-font weight) added to `compose.py`.
+* Rule 5 rewritten: centre the lettering over the tallest element (airbox) with the reference overlap (~30 px) instead of shifting it sideways.
+* Example replaced by the new Oracle Red Bull Racing RB20 result.
+
 ## v1 (team variant, forked from car-poster-skill v3)
 * Layout semantics for racing-team posters: block = team primary colour (explicit hex), row = team logo + team
   name, roof lettering = free parameter (manufacturer / title sponsor / model name).

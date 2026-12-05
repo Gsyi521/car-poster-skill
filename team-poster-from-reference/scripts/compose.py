@@ -45,10 +45,20 @@ def load_font(path, size, variation):
     return f
 
 
-def render_lettering(text, font_path, variation=None, spacing=0.0, size=800):
+def render_lettering(text, font_path, variation=None, spacing=0.0, size=800, weight=None):
     """Render plain-text lettering (black on transparent), cropped to its ink box.
     Returns (image, cap_height_px of 'H' in this render).  spacing = extra tracking in em."""
     f = load_font(font_path, size, variation)
+    if weight is not None:          # numeric weight of a variable font (e.g. 450)
+        try:
+            vals = []
+            for a in f.get_variation_axes():
+                nm = a['name'] if isinstance(a['name'], str) else a['name'].decode()
+                vals.append(min(max(weight, a['minimum']), a['maximum']) if 'eight' in nm else
+                            (a['maximum'] if 'ptical' in nm else a['default']))
+            f.set_variation_by_axes(vals)
+        except Exception:
+            pass
     bb = f.getbbox(text)
     W_ = int((bb[2] - bb[0]) + abs(spacing) * size * len(text) + size)
     im = Image.new('RGBA', (W_, size * 2), (0, 0, 0, 0))
@@ -271,7 +281,7 @@ def main():
         if Wm.get('text'):
             # plain-text lettering (e.g. a model name "RB20") in a given font; bottom_y = baseline
             wm, cap_px = render_lettering(Wm['text'], rel(Wm['font']), Wm.get('font_variation'),
-                                          Wm.get('letter_spacing', 0.0))
+                                          Wm.get('letter_spacing', 0.0), weight=Wm.get('font_weight'))
         else:
             wm = Image.open(rel(Wm['image'])).convert('RGBA')
             cap_px = None

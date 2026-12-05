@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.1
+* `cutout.py`: `--fill-holes` (default on): enclosed white studio background (cockpit/halo opening, gap between tyre and wing/floor, rear-wing slots, open-top cabins) is made transparent instead of being painted over as car. Detection = flat near-white (`--hole-white`, default 225) and thick (`--hole-min-thickness` x car width, default 0.35 %) so white lettering/logos/tyre print are kept; `--no-fill-holes` restores the old behaviour. Each cleared hole is printed.
+* SKILL.md: cut-out step + pitfall about white left inside the car (check `car_cut_check.png` at full resolution, zoom every gap).
+
 ## v3
 * **Anti-aliasing / sharpness (new hard rule 7).** Cause of the jagged Porsche front lip: the car was cut out with a
   binary flood-fill mask at generator resolution (1154 px), drawn UPscaled 1.19x on the poster, and the unsharp mask

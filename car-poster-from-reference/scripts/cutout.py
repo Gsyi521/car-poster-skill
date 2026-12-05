@@ -2,7 +2,8 @@
 """Cut a generated side-view car out of its (studio white) background.
 
   python3 scripts/cutout.py car_gen.jpg assets/car_cut.png [--bg-tol 7] [--sill-y N]
-                            [--wheels cx,cy,r cx,cy,r] [--no-ground-cut]
+                            [--wheels cx,cy,r cx,cy,r] [--no-ground-cut] [--no-fill-holes]
+                            [--hole-white 225] [--hole-min-thickness 0.0035]
 
 Run scripts/upscale.py first (input >= 2x the size the car gets on the poster), then:
 flood-fill the white background from the corners -> mask; keep the largest blob;
@@ -10,6 +11,14 @@ remove the generator's ground shadow (everything below the sill line except the
 tyre discs); then a SOFT sub-pixel alpha matte on the edge ring (colour un-mixing
 against the measured studio background) so edges are anti-aliased and free of white
 fringe.  --hard-alpha restores the old binary mask (jagged, do not use).
+ENCLOSED BACKGROUND (--fill-holes, default on): white studio background that is NOT connected to the outside
+(cockpit / halo opening of open-wheel cars, gap between a tyre and the wings/floor, rear-wing slots, open-top
+cars' cabin) survives the outer flood fill and used to be painted over as "car".  It is detected as flat near-white
+(min RGB >= --hole-white, low saturation) blobs that are THICK (the largest inscribed circle radius >=
+--hole-min-thickness x car width, default 0.35 %, ~17 px at 4800 px) - white livery lettering / logos / tyre
+print have thin strokes and are kept.  The blobs are made transparent (+ a few px of light fringe).
+Printed as `hole cleared ...`; ALWAYS look at <out>_check.png (magenta) for white left inside the car, or for
+white livery parts that were wrongly removed (then raise --hole-min-thickness or pass --no-fill-holes).
 Writes  <out>.png  and  <out>.meta.json  with the geometry other scripts reuse
 (coordinates are pixels of the cropped output PNG):
   wheels [[cx,cy,r],..], sill_y, width, height
@@ -101,6 +110,9 @@ def main():
     ap.add_argument('--wheels', nargs='*', help='cx,cy,r per wheel (source px), overrides detection')
     ap.add_argument('--wheel-r-frac', type=float, default=0.078, help='tyre radius / car length if estimated')
     ap.add_argument('--no-ground-cut', action='store_true')
+    ap.add_argument('--no-fill-holes', action='store_true', help='do not make enclosed white background regions transparent')
+    ap.add_argument('--hole-white', type=int, default=225, help='min RGB of a "studio white" hole pixel')
+    ap.add_argument('--hole-min-thickness', type=float, default=0.0035, help='min inscribed-circle radius of a hole, fraction of car width')
     ap.add_argument('--edge-erode', type=int, default=0, help='erode the binary mask first (px); the soft matte normally makes this unnecessary')
     ap.add_argument('--hard-alpha', action='store_true', help='old behaviour: binary mask + 3x3 blur (jagged edges!)')
     n = ap.parse_args()
@@ -154,6 +166,31 @@ def main():
         x, y, ww, hh, a = st[i]
         if x > 0 and y > 0 and x + ww < w and y + hh < h:
             alpha[lab == i] = 255
+    if not n.no_fill_holes:
+        rgbh = img[..., ::-1].astype(int)
+        white = ((rgbh.min(2) >= n.hole_white) & ((rgbh.max(2) - rgbh.min(2)) < 14) & (alpha > 127)).astype(np.uint8)
+        dt = cv2.distanceTransform(white, cv2.DIST_L2, 5)
+        car_w_px = int(np.where(alpha > 127)[1].max() - np.where(alpha > 127)[1].min())
+        thick = max(6.0, n.hole_min_thickness * car_w_px)
+        kh, lh, sth, _ = cv2.connectedComponentsWithStats(white)
+        clear = np.zeros((h, w), np.uint8)
+        for i in range(1, kh):
+            if sth[i, cv2.CC_STAT_AREA] < 200:
+                continue
+            r_in = float(dt[lh == i].max())
+            if r_in >= thick:
+                clear[lh == i] = 1
+                print('hole cleared: bbox x%d y%d %dx%d area %d inscribed r %.0f px' % (
+                    sth[i, 0], sth[i, 1], sth[i, 2], sth[i, 3], sth[i, 4], r_in))
+        if clear.any():
+            # light fringe around the cleared region (anti-aliased rim of the hole) - at most 6 px, light & neutral only
+            lightpx = ((rgbh.min(2) >= 190) & ((rgbh.max(2) - rgbh.min(2)) < 24)).astype(np.uint8)
+            grow = clear.copy()
+            for _ in range(6):
+                grow = ((cv2.dilate(grow, np.ones((3, 3), np.uint8)) > 0) & ((lightpx > 0) | (clear > 0))).astype(np.uint8)
+            alpha[grow > 0] = 0
+            kk, ll, ss, _ = cv2.connectedComponentsWithStats(alpha)
+            alpha = np.where(ll == 1 + np.argmax(ss[1:, cv2.CC_STAT_AREA]), 255, 0).astype(np.uint8)
     if n.edge_erode:
         alpha = cv2.erode(alpha, np.ones((n.edge_erode,) * 2, np.uint8))
     # de-fringe: F = colours of the nearest interior pixels, extended outwards over the edge ring

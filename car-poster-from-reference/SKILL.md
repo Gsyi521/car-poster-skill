@@ -115,7 +115,14 @@ python3 scripts/cutout.py work/car_gen_hr.png work/assets/car_cut.png     # writ
 fixes the jaggies, a bit softer). The cut-out should be >= 2000 px wide (cutout.py warns otherwise).
 `cutout.py` makes a soft alpha matte on the edge ring (colour un-mixing against the measured studio
 background, no white fringe); `--hard-alpha` is the old jagged binary mask - do not use it.
-Open `car_cut_check.png` (magenta background): no white halo, tyres whole, ground shadow gone,
+**Enclosed background (holes):** white studio background that is NOT connected to the outside - the cockpit /
+halo opening, the gap between a tyre and the wing/floor, rear-wing slots, an open-top cabin, the airbox mouth -
+is NOT removed by the outer flood fill. `cutout.py --fill-holes` (default on; `--no-fill-holes` to disable)
+makes flat near-white blobs transparent when they are thick (inscribed radius >= `--hole-min-thickness` x car
+width, default 0.35 %) so thin white livery lettering / logos / tyre print are kept; it prints each
+`hole cleared: bbox ... r ..`. Tune `--hole-white` (default 225) / `--hole-min-thickness` if a gap stays white
+or a white livery panel (large white area) disappears. The poster background shows through the cleared holes.
+Open `car_cut_check.png` (magenta background): no white halo, NO WHITE INSIDE THE CAR (gaps between wheels/wings, cockpit, windows of open cars), tyres whole, ground shadow gone,
 sill/bumper not clipped, and zoom the front lip / lowest edges: they must be smooth (no steps). If the sill line was mis-detected pass `--sill-y N` / `--ground-y N`
 (pixels of the image you pass in, i.e. the upscaled one), wheels with `--wheels cx,cy,r cx,cy,r`, or `--bg-tol 12` for greyish backgrounds.
 (`rembg` can be used instead for non-white backgrounds - then write the meta by hand.)
@@ -213,6 +220,10 @@ the FIX list is empty and the visual checklist passes; after 4 rounds report wha
   than the reference graphic, crest not round, AI-generated car details, name length).
 
 ## Pitfalls
+* White left INSIDE the car (cockpit/halo opening, gap between tyre and wing/diffuser, rear-wing slot, airbox mouth):
+  enclosed background survives the outer flood fill. `cutout.py` clears it by default (`--fill-holes`); check
+  `car_cut_check.png` (magenta) at full resolution - zoom every gap - and tune `--hole-white` / `--hole-min-thickness`.
+  A big white livery area that vanished means the threshold is too low: raise `--hole-min-thickness` or `--no-fill-holes`.
 * Image tool returned a mint/grey car for a blue car -> always run `recolor.py`.
 * Jagged front lip / sills -> the car was cut out at generator resolution or with a hard mask:
   rerun `upscale.py` + `cutout.py` (soft matte). Never sharpen the alpha channel.
