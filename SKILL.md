@@ -29,9 +29,15 @@ Work in a scratch folder, e.g. `work/<car>/`, with `assets/` inside it.
    brand's graphic (no fake "M stripes" in other colours, no number art standing in for a logo).
    Same role as the reference graphic: large, centred, roof overlapping its bottom by about the
    same amount as in the reference.
-4. **Add a clearly dark contact shadow under the car** (peak ~85-95 % black in the slot between
-   the wheels / under the sills and tyres, soft falloff, ~30-50 % wide penumbra) even if the
-   reference has none or a faint one - the user wants the car grounded.
+4. **Shadow = copy the reference's shadow EXACTLY - measure it, do not invent a "nicer" one.**
+   In the reference BMW poster it is a FLAT, SOLID, HARD-EDGED band (one colour, ~#1C1C1C, no blur,
+   no gradient, no lighter ring around it): a thin lens/capsule behind the car whose lower edge is
+   flush with the tyre ground line (a very shallow arc) and with NOTHING below the tyre line; it
+   shows as a dark slab under the sills and as small rounded, tapering tips just past the front
+   and rear overhangs. A soft/blurred "dark ring then light ring" halo is WRONG (the user rejected it).
+   `measure_ref.py` reports it (`shadow`: colour, x0_frac/x1_frac, bottom y); `compose.py` draws it
+   (`shadow.style: "flat"`, the only style). If the reference has no shadow, use the same flat band
+   with the BMW numbers (colour #1C1C1C, x 1.8 %-94.8 % of the car width).
 5. **Logo row = official brand crest/logo + thin slash + bold-italic model name**, text colour and
    cap height measured from the reference.
 6. **Car = flat, clean side view of THIS car** (same colour, wheels, facing the same way as the
@@ -56,7 +62,10 @@ the last band (graphic + car): `graphic_top`, `car.bottom_dark_y` (tyre bottom),
 Also LOOK at the reference (crop the car band and the brand row with PIL and view them) and
 write a short layout spec: block % of height, logo size, slash size/gaps, text cap height (the
 height of a capital letter segment), graphic footprint, how much the roof covers the graphic,
-car width %, car bottom y, shadow present or not.
+car width %, car bottom y, and the SHADOW (`shadow` block of the spec: colour, left/right tip as a
+fraction of the car width, bottom edge y, `nonbg_px_below_tyre_line` = 0). Crop the reference
+rows (tyre bottom - 90 ... + 40) and zoom the two ends (save the crops under NEW file names, the
+image viewer caches by path) and look at the shadow's shape before you build anything.
 `examples/reference_spec.example.json` shows a real output.
 
 ## Step 2 - assets
@@ -102,7 +111,11 @@ databases, press photos; for light metallics choose a mid-tone, not the highligh
 ```
 python3 scripts/recolor.py work/assets/car_cut.png work/assets/car_final.png --target "#7BA5C3"
 ```
-It Lab-shifts only body pixels (wheels, tyres, black trim, glass-black, highlights are
+If the generated colour is ALREADY the real paint (black / carbon / white / any car that
+came out right) do not recolour: `python3 scripts/recolor.py assets/car_cut.png assets/car_final.png --sample-only`
+(or `--target` omitted) copies the car and records the body colour as `body_hex` (median of all body
+pixels, wheels excluded - robust on glossy/carbon bodies where one door box varies a lot; the same
+`--sample median` option works together with `--target`). Otherwise it Lab-shifts only body pixels (wheels, tyres, black trim, glass-black, highlights are
 protected) so a flat door area lands exactly on the target, prints before/after, and writes
 `body_hex` into `car_final.meta.json` -> the top block uses `"color": "auto"`.
 Check the result visually (wheels must keep their own colour).
@@ -110,29 +123,46 @@ Check the result visually (wheels must keep their own colour).
 ## Step 3 - compose
 Copy `params.example.json` to `work/params.json` and fill EVERY number from the step-1 spec:
 * `canvas` size & `bg` = reference; `block.height`, `block.radius` = reference; `block.color: "auto"`.
+* ALL numbers come from THIS reference's spec. `params.example.json` and `examples/*.json` hold the
+  BMW reference's numbers: they are only valid if your reference IS that BMW poster; for any other
+  reference refill every value (canvas, block, row, wordmark, car, shadow) from `measure_ref.py`.
 * `row`: `center_y` (band cy), `logo_height` = reference logo segment height (+-5 %), `slash`
   dx/height/width/center_y from the slash segment, gaps = distances between segments, `cap_height`
   and `baseline_y` from a capital-letter segment (y1), `text_color` = `darkest_color`, `text` = title.
+  Wide/oval crest (e.g. Bugatti macaron, aspect 2:1): the row gets much wider. Keep the height
+  within -15 % of the reference logo height (use ~-12 %: 118 vs 136) and check the width ratio
+  (compare.py: logo width ratio must be <= 2.0).
 * `wordmark`: `width` (see sizing below), `bottom_y` = car roof top + overlap (reference overlap,
   ~35 px at 1440 wide), `color` = same as the reference graphic's main colour (white if white).
   Sizing: the official wordmark is flatter than the reference logo, so it cannot match the
   reference graphic's height. Choose the width so it is clearly large (typically 75-95 % of the
   car width) while its vertical centre sits near the reference graphic's centre; keep the aspect.
+  The rear wing / spoiler must not hide the wordmark's last letter: shift `center_x` left or shrink
+  the width until compose.py's `layout` line shows first/last letter hidden <= 35 % (compare.py
+  checks it). Set `bottom_y` from the measured roof overlap (compose prints `overlap_px_at_roof`,
+  target ~35 px at 1440 wide, +-15), not from a guess: the roof peak is not the top of the car image
+  (a wing is higher).
 * `car`: `width` = reference car width (band_x1-band_x0), `x` = band_x0, `bottom_y` such that the
   tyre bottom lands on `car.bottom_dark_y` of the reference (tyre bottom is ~3 px above the image
   bottom edge; check in step 4).
-* `shadow`: defaults are dark (umbra 0.9, penumbra 0.5, tyre 0.92). Do not lighten them.
+* `shadow`: `{"enabled": true, "style": "flat", "color": "<reference shadow colour>"}`; everything else
+  defaults to the BMW reference proportions (`x0_frac` 0.019, `x1_frac` 0.950 of the car width,
+  `height` 18 px at 1368 px car width, `cap_frac` 0.03 tapered round tips, `sag_frac` 0.003 arc,
+  bottom edge = detected tyre bottom; the slot between the wheels is filled up to the sill line).
+  Override a number only if `measure_ref.py` shows the reference differs. No blur, no opacity < 1.
 ```
 python3 scripts/compose.py work/params.json work/out.png
 ```
-(also writes `out_noshadow.png`, used by compare for geometry.)
+(also writes `out_noshadow.png`, used by compare for geometry, and `out_layout.json` with the
+wordmark occlusion / roof overlap / logo size.)
 
 ## Step 4 - review loop (max 4 rounds)
 ```
 python3 scripts/compare.py ref.jpg work/out.png work/cmp [--guides]
 ```
-Writes `cmp.png`, `cmp_small.png` (side-by-side), `cmp_report.json`, prints a table with
-FIX / OK / INFO. Then VIEW `cmp_small.png` and crops of the brand row and car at full size,
+Writes `cmp.png`, `cmp_small.png` (side-by-side), `cmp_shadow.png` (shadow zoom, ref above result),
+`cmp_report.json`, prints a table with FIX / OK / INFO. Use a NEW prefix every round (cmp1, cmp2 ...)
+and new names for every crop you view: the image viewer shows a cached picture when the path is unchanged. Then VIEW `cmp_small.png` and crops of the brand row and car at full size,
 and walk the checklist:
 
 | check | tolerance (at 1440 px width, scales with width) |
@@ -148,7 +178,9 @@ and walk the checklist:
 | car tyre-bottom y | +-6 px |
 | car width / left / right | +-3 % of canvas |
 | roof overlaps wordmark about like the reference | +-15 px |
-| shadow clearly dark under sills & tyres, soft edge | visual |
+| shadow = flat hard-edged band, colour, bottom edge, tips like the reference; nothing below the tyre line | compare.py rows + view `*_shadow.png` (ref above, result below, ends zoomed) |
+| logo width ratio <= 2.0 (oval crest) | compare.py |
+| wordmark: not hidden by wing (first/last letter <= 35 %), roof overlap 35 +-15 px | compare.py |
 | wordmark official, not recoloured reference logo; car faces same way | visual |
 
 INFO rows (row width, graphic footprint, block colour) are expected to differ. For every `FIX`
@@ -166,5 +198,10 @@ the FIX list is empty and the visual checklist passes; after 4 rounds report wha
 * Car cropped by the generator or facing the wrong way -> regenerate / flip first.
 * Wordmark SVG from a logo site includes a white background or a trademark symbol -> view it,
   use `prep_asset.py` (bg strip) or another source file.
-* Do not skip the shadow; do not use the reference brand's colours/stripes/letters anywhere.
+* Do not skip the shadow, and do not "improve" it: no blur, no halo, no penumbra, nothing below the
+  tyre line; copy the reference's flat band. Do not use the reference brand's colours/stripes/letters anywhere.
+* Black / carbon / white cars: `recolor.py --sample-only` (no recolour), block colour = body median.
+* Oval crest, long title, wide wordmark: INFO rows are expected, but obey the logo-width and wordmark
+  occlusion checks above.
+* Review images: re-reading the same path shows a cached image; save crops under new names.
 * `compare.py` measures geometry on `out_noshadow.png` automatically; keep that file next to `out.png`.

@@ -89,6 +89,52 @@ def main():
         row('brand graphic top y (INFO: wordmark is flatter than a logo)', A['graphic_top']['y'], B['graphic_top']['y'], 0, info=True)
         row('brand graphic centre x', A['graphic_top']['cx'], B['graphic_top']['cx'], 0.06 * W, info=True)
         row('brand graphic top width (wordmark vs reference logo)', A['graphic_top']['x1'] - A['graphic_top']['x0'], B['graphic_top']['x1'] - B['graphic_top']['x0'], 0, info=True)
+    # --- shadow: must be the reference's flat, hard-edged band (no blur / halo) ---
+    SA = A.get('shadow')
+    SB = measure(n.res, twin=ns if os.path.exists(ns) else None).get('shadow') if os.path.exists(ns) else None
+    if SA and SB:
+        rows.append(('shadow colour (flat, single colour)', SA['color'], SB['color'], 'OK' if cdist(SA['color'], SB['color']) <= 24 else 'FIX', None, 24))
+        for k_, nm in (('0.25', '25 %'), ('0.5', '50 %'), ('0.75', '75 %')):
+            if SA['bottom_y'][k_] and SB['bottom_y'][k_]:
+                row('shadow bottom edge y at %s of car' % nm, SA['bottom_y'][k_], SB['bottom_y'][k_], 5 * s)
+        row('shadow left tip x (fraction of car width)', SA['x0_frac'], SB['x0_frac'], 0.03)
+        row('shadow right tip x (fraction of car width)', SA['x1_frac'], SB['x1_frac'], 0.03)
+        rows.append(('shadow hard edge (rows of blur at bottom edge)', SA['edge_rows_midpoint'], SB['edge_rows_midpoint'], 'OK' if SB['edge_rows_midpoint'] <= 3 else 'FIX', None, 3))
+        rows.append(('nothing below the tyre line (non-bg px)', SA['nonbg_px_below_tyre_line'], SB['nonbg_px_below_tyre_line'], 'OK' if SB['nonbg_px_below_tyre_line'] <= 20 else 'FIX', None, 20))
+    elif SA and not SB:
+        rows.append(('shadow (needs <res>_noshadow.png twin from compose.py)', 'yes', 'not measured', 'FIX'))
+    # --- logo width (a wide/oval crest makes the row much wider than a round one) ---
+    sa_, sb_ = (ba[0].get('segments', []) if ba else []), (bb[0].get('segments', []) if bb else [])
+    if sa_ and sb_:
+        ratio = sb_[0]['w'] / max(1, sa_[0]['w'])
+        rows.append(('logo width ratio vs reference (wide crest: keep height >= -15 %, ratio <= 2.0)', sa_[0]['w'], sb_[0]['w'],
+                     'FIX' if ratio > 2.0 else 'INFO', round(ratio, 2), 2.0))
+    # --- wordmark occlusion (from compose.py's <res>_layout.json) ---
+    lj = n.res.rsplit('.', 1)[0] + '_layout.json'
+    if os.path.exists(lj):
+        wmk = json.load(open(lj)).get('wordmark')
+        if wmk:
+            rows.append(('wordmark hidden by car (%, total)', '-', wmk['hidden_pct'], 'OK' if wmk['hidden_pct'] <= 30 else 'FIX', None, 30))
+            rows.append(('wordmark first/last letter hidden (%)', '-', '%s / %s' % (wmk['first_letter_hidden_pct'], wmk['last_letter_hidden_pct']),
+                         'OK' if max(wmk['first_letter_hidden_pct'], wmk['last_letter_hidden_pct']) <= 35 else 'FIX', None, 35))
+            ov = wmk['overlap_px_at_roof']
+            rows.append(('roof overlap of wordmark px (reference ~35 at 1440)', 35, ov, 'OK' if abs(ov - 35 * s) <= 15 * s else 'FIX', ov - 35, 15))
+    # --- shadow zoom side by side (review crop; every run writes a NEW file name prefix_shadow.png) ---
+    if A.get('car') and SA:
+        by = A['car']['bottom_dark_y']
+        y0, y1 = max(0, by - 90), min(ra.height, by + 40)
+        ex = int(0.16 * ra.width)
+        def strip(img):
+            full = img.crop((0, y0, img.width, y1))
+            l = img.crop((0, y0, ex, y1)).resize((ex * 2, (y1 - y0) * 2), Image.LANCZOS)
+            r_ = img.crop((img.width - ex, y0, img.width, y1)).resize((ex * 2, (y1 - y0) * 2), Image.LANCZOS)
+            im = Image.new('RGB', (img.width, full.height + l.height + 20), (255, 255, 255))
+            im.paste(full, (0, 0)); im.paste(l, (0, full.height + 20)); im.paste(r_, (img.width - r_.width, full.height + 20))
+            return im
+        sa_i, sb_i = strip(ra), strip(rb)
+        sc_ = Image.new('RGB', (ra.width, sa_i.height * 2 + 30), (255, 255, 255))
+        sc_.paste(sa_i, (0, 0)); sc_.paste(sb_i, (0, sa_i.height + 30))
+        sc_.save(n.prefix + '_shadow.png')
     # side by side
     gap = 60
     c = Image.new('RGB', (ra.width * 2 + gap * 3, ra.height + gap * 2 + 40), (255, 255, 255))
@@ -113,7 +159,7 @@ def main():
         name, a, b, st = r_[:4]
         diff = r_[4] if len(r_) > 4 else ''
         tol = r_[5] if len(r_) > 5 else ''
-        print('%-52s %-14s %-14s %-6s %s %s' % (name, a, b, st, diff, ('(±%.0f)' % tol) if tol != '' and st != 'INFO' else ''))
+        print('%-52s %-14s %-14s %-6s %s %s' % (name, a, b, st, diff, ('(±%g)' % round(tol, 2)) if tol != '' and st != 'INFO' else ''))
         out.append({'item': name, 'ref': a, 'res': b, 'status': st, 'diff': diff})
     fix = [o['item'] for o in out if o['status'] == 'FIX']
     json.dump({'rows': out, 'fix': fix, 'ref': A, 'res': B}, open(n.prefix + '_report.json', 'w'), indent=1, default=str)

@@ -1,25 +1,53 @@
 {
   "_comment": "All sizes in canvas pixels. Fill every value from measure_ref.py output of the REFERENCE poster. Relative paths are relative to this file.",
-  "canvas": {"width": 1440, "height": 3120, "bg": "#CECFD1"},
-  "block": {"height": 1084, "radius": 65, "color": "auto"},
+  "canvas": {
+    "width": 1440,
+    "height": 3120,
+    "bg": "#CECFD1"
+  },
+  "block": {
+    "height": 1084,
+    "radius": 65,
+    "color": "auto"
+  },
   "row": {
     "center_y": 1483,
-    "logo": "assets/crest.png", "logo_height": 138,
+    "logo": "assets/crest.png",
+    "logo_height": 136,
     "gap_logo_slash": 44,
-    "slash": {"dx": 46, "height": 109, "width": 3, "center_y": 1489},
+    "slash": {
+      "dx": 46,
+      "height": 109,
+      "width": 3,
+      "center_y": 1489
+    },
     "gap_slash_text": 36,
     "text": "Porsche 911 S/T",
-    "font": "auto", "font_variation": "Bold Italic",
-    "cap_height": 54, "baseline_y": 1511,
+    "font": "auto",
+    "font_variation": "Bold Italic",
+    "cap_height": 54,
+    "baseline_y": 1511,
     "text_color": "#343434",
     "italic_shear": 0
   },
-  "wordmark": {"image": "assets/wordmark.png", "color": "#FFFFFF", "width": 1280, "center_x": 720, "bottom_y": 2156, "height_scale": 1.0},
-  "car": {"image": "assets/car_final.png", "width": 1368, "x": 36, "bottom_y": 2524, "sharpen": true},
+  "wordmark": {
+    "image": "assets/wordmark.png",
+    "color": "#FFFFFF",
+    "width": 1280,
+    "center_x": 720,
+    "bottom_y": 2156,
+    "height_scale": 1.0
+  },
+  "car": {
+    "image": "assets/car_final.png",
+    "width": 1368,
+    "x": 36,
+    "bottom_y": 2524,
+    "sharpen": true
+  },
   "shadow": {
-    "enabled": true, "color": "#0A0B0D",
-    "penumbra": {"opacity": 0.5,  "blur": 22, "pad_x": 25, "height": 90, "dy": -4},
-    "umbra":    {"opacity": 0.9,  "blur": 7,  "up": 4, "below": 10},
-    "tyre":     {"opacity": 0.92, "blur": 5,  "width_frac": 1.25, "height": 15}
+    "enabled": true,
+    "style": "flat",
+    "color": "#1C1C1C"
   }
 }

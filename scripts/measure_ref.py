@@ -57,7 +57,51 @@ def fit_corner_radius(a, top_color, bh):
     return best
 
 
-def measure(path, diff_thr=40, row_gap=12, col_gap=14):
+def measure_shadow(path, bottom_y, band_x0, band_x1, twin=None):
+    """Measure the flat shadow band that ends at the tyre ground line (bottom_y = car.bottom_dark_y).
+    Returns colour (mode of the dark neutral pixels in the slot between the wheels), x extents (px and as fractions
+    of the car band), bottom edge y at 25/50/75 % of the band, edge softness (rows from 90 % dark to bg at the
+    middle) and the number of non-bg pixels below the band (should be 0 = nothing under the tyre line)."""
+    a = np.array(Image.open(path).convert('RGB')).astype(int)
+    H, W, _ = a.shape
+    bg = a[min(H - 1, bottom_y + 40), 5]
+    lum = a @ np.array([.299, .587, .114])
+    sat = a.max(2) - a.min(2)
+    dark = (lum < 120) & (sat < 25)
+    # colour: most common dark neutral colour in the 6 rows above the ground line
+    reg = a[bottom_y - 8:bottom_y - 2][dark[bottom_y - 8:bottom_y - 2]]
+    if len(reg) == 0:
+        return None
+    vals, cnt = np.unique(reg, axis=0, return_counts=True)
+    col = vals[cnt.argmax()]
+    if twin is not None:       # result poster: the shadow = pixels that differ from the shadow-free twin
+        t = np.array(Image.open(twin).convert('RGB')).astype(int)
+        shadow_px = np.abs(a - t).sum(2) > 40
+    else:                      # reference: dark neutral pixels (tips of the band lie outside the car)
+        shadow_px = dark
+    xs = np.where(shadow_px[bottom_y - 12:bottom_y - 3].any(0))[0]
+    xs = xs[(xs >= band_x0 - 10) & (xs <= band_x1 + 10)]
+    out = {'color': hexc(col), 'x0': int(xs.min()), 'x1': int(xs.max())}
+    cw = max(1, band_x1 - band_x0 + 1)
+    out['x0_frac'] = round((out['x0'] - band_x0) / cw, 4)
+    out['x1_frac'] = round((out['x1'] - band_x0) / cw, 4)
+    bots = {}
+    for f in (0.25, 0.5, 0.75):
+        x = int(band_x0 + f * cw)
+        colm = np.where(dark[bottom_y - 30:bottom_y + 15, x])[0]
+        bots[str(f)] = int(colm.max() + bottom_y - 30) if len(colm) else None
+    out['bottom_y'] = bots
+    xm = int(band_x0 + .5 * cw)
+    seg = lum[bottom_y - 3:bottom_y + 12, xm]
+    edge_rows = int(((seg > col.mean() + 10) & (seg < bg.mean() - 10)).sum())
+    out['edge_rows_midpoint'] = edge_rows
+    below = np.abs(a[bottom_y + 4:bottom_y + 40, band_x0:band_x1] - bg).sum(2) > 24
+    out['nonbg_px_below_tyre_line'] = int(below.sum())
+    out['thickness_mid'] = int(((lum[bottom_y - 60:bottom_y + 3, xm + 40] < 60)).sum())   # dark rows incl. sill/slab
+    return out
+
+
+def measure(path, diff_thr=40, row_gap=12, col_gap=14, twin=None):
     a = np.array(Image.open(path).convert('RGB')).astype(int)
     H, W, _ = a.shape
     band = a[int(H * 0.97):].reshape(-1, 3)
@@ -117,6 +161,8 @@ def measure(path, diff_thr=40, row_gap=12, col_gap=14):
         xs = np.where(top_rows)[0]
         res['graphic_top'] = {'y': last['y0'], 'x0': int(xs.min()), 'x1': int(xs.max()),
                               'cx': round((xs.min() + xs.max()) / 2, 1), 'rows_used': n_rows}
+    if 'car' in res:
+        res['shadow'] = measure_shadow(path, res['car']['bottom_dark_y'], res['car']['band_x0'], res['car']['band_x1'], twin)
     return res
 
 

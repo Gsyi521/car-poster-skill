@@ -15,7 +15,7 @@ agent's skills directory, or point the agent at it).
 * Strictly match the reference layout / 严格对照参考图版式
 * Top colour block == car body colour (paint corrected to the real colour) / 顶部色块与车身同色
 * Official brand wordmark behind the roof, never a recoloured copy of the reference logo / 车顶后用官方字标
-* Clearly dark contact shadow under the car / 车底要有明显的深色阴影
+* Shadow copied exactly from the reference: flat, solid, hard-edged band flush with the tyre line - no blur/halo / 车底阴影严格照参考图：实心硬边的扁平色带，不要虚化的一圈深一圈浅
 
 ## Layout
 ```
@@ -27,9 +27,9 @@ scripts/
   fetch_commons.py    search/download official logos from Wikimedia Commons
   prep_asset.py       SVG/PNG logo -> tight transparent PNG (+ recolour)
   cutout.py           remove white background + generator shadow, detect wheels/sill
-  recolor.py          paint-colour correction in Lab, writes body_hex
+  recolor.py          paint-colour correction in Lab (or --sample-only for black/carbon cars), writes body_hex
   compose.py          params.json -> poster PNG (+ _noshadow twin)
-  compare.py          side-by-side + numeric diff report with tolerances
+  compare.py          side-by-side + numeric diff report with tolerances (+ shadow zoom, logo width, wordmark occlusion checks)
 examples/
   porsche_911st.params.json   params used for the Porsche 911 S/T poster
   reference_spec.example.json measure_ref.py output for the reference poster
@@ -40,7 +40,7 @@ examples/
 pip install -r requirements.txt
 python3 scripts/measure_ref.py ref.jpg --out work/ref_spec.json
 python3 scripts/cutout.py work/car_gen.jpg work/assets/car_cut.png
-python3 scripts/recolor.py work/assets/car_cut.png work/assets/car_final.png --target "#7BA5C3"
+python3 scripts/recolor.py work/assets/car_cut.png work/assets/car_final.png --target "#7BA5C3"   # or --sample-only
 python3 scripts/compose.py work/params.json work/out.png
 python3 scripts/compare.py ref.jpg work/out.png work/cmp
 ```

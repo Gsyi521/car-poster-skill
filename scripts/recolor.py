@@ -9,7 +9,11 @@ flat door panel lands exactly on the target colour, keeping all shading.
         [--sample x0,y0,x1,y1] [--chroma-radius 20] [--no-protect-wheels]
 
 --sample: box (output-px) of a FLAT body area; default = door area
-          (x 42-61 %, y 55-68 % of the image).
+          (x 42-61 %, y 55-68 % of the image).  'median' = median of ALL body pixels
+          (wheels/glass-below-sill excluded) - use it for glossy/carbon/black cars where
+          a single door box varies a lot.
+--sample-only (or omit --target): no recolouring; record the body median as body_hex.
+          For cars whose generated colour is already the real paint (black, carbon, white).
 It prints the sampled colour before/after and writes body_hex into
 <out>.meta.json (compose.py can use  "color": "auto"  for the top block).
 Use the real paint colour of the car (look up the official colour name + hex;
@@ -59,16 +63,38 @@ def sample(arr, box):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('src'); ap.add_argument('dst')
-    ap.add_argument('--target', required=True)
-    ap.add_argument('--sample')
+    ap.add_argument('--target', help='hex the body paint must become; omit (or use --sample-only) when the generated colour is already right')
+    ap.add_argument('--sample-only', action='store_true',
+                    help='no recolouring: copy src->dst and record the body colour (median of all body pixels) as body_hex. '
+                         'Use for black/carbon/white cars whose generated colour is already correct.')
+    ap.add_argument('--sample', help="x0,y0,x1,y1 box of a flat body area, or 'median' = median of all body pixels (wheels excluded)")
     ap.add_argument('--chroma-radius', type=float, default=20.0, help='max a/b distance from the sampled paint that still counts as body')
     ap.add_argument('--no-protect-wheels', action='store_true')
     n = ap.parse_args()
     im = Image.open(n.src).convert('RGBA')
     arr = np.array(im).astype(np.float32)
     H, W = arr.shape[:2]
-    box = [int(v) for v in n.sample.split(',')] if n.sample else [int(.42 * W), int(.55 * H), int(.61 * W), int(.68 * H)]
-    src_rgb = sample(arr, box)
+    meta_path = n.src.rsplit('.', 1)[0] + '.meta.json'
+    meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
+    use_median = n.sample == 'median' or (n.sample is None and (n.sample_only or not n.target))
+    if use_median:
+        yy, xx = np.mgrid[0:H, 0:W]
+        m = arr[..., 3] > 200
+        for cx, cy, r in meta.get('wheels') or []:
+            m &= ((xx - cx) ** 2 + (yy - cy) ** 2) > (r * 1.05) ** 2
+        m &= yy < (meta.get('sill_y') or 0.82 * H)
+        src_rgb = np.median(arr[m][:, :3], 0)
+        box = 'body-median'
+    else:
+        box = [int(v) for v in n.sample.split(',')] if n.sample else [int(.42 * W), int(.55 * H), int(.61 * W), int(.68 * H)]
+        src_rgb = sample(arr, box)
+    hx = lambda c: '#%02X%02X%02X' % tuple(int(round(v)) for v in c)
+    if n.sample_only or not n.target:
+        Image.fromarray(arr.astype(np.uint8)).save(n.dst)
+        meta['body_hex'] = hx(src_rgb)
+        json.dump(meta, open(n.dst.rsplit('.', 1)[0] + '.meta.json', 'w'), indent=1)
+        print('sample-only: body colour', hx(src_rgb), '-> use "color": "auto" in params.json (no recolouring done)')
+        return
     tgt = hex2rgb(n.target)
     lab = rgb2lab(arr[..., :3])
     mid = rgb2lab(src_rgb[None])[0]
@@ -78,8 +104,6 @@ def main():
     w *= np.clip((95 - lab[..., 0]) / 25, 0, 1)       # highlights stay
     w *= np.clip((lab[..., 0] - 28) / 22, 0, 1)       # blacks stay
     w *= (arr[..., 3] > 0)
-    meta_path = n.src.rsplit('.', 1)[0] + '.meta.json'
-    meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
     if meta.get('wheels') and not n.no_protect_wheels:
         yy, xx = np.mgrid[0:H, 0:W]
         for cx, cy, r in meta['wheels']:
@@ -93,7 +117,6 @@ def main():
     out = out.astype(np.uint8)
     got = sample(out.astype(np.float32), box)
     Image.fromarray(out).save(n.dst)
-    hx = lambda c: '#%02X%02X%02X' % tuple(int(round(v)) for v in c)
     meta['body_hex'] = hx(got)
     json.dump(meta, open(n.dst.rsplit('.', 1)[0] + '.meta.json', 'w'), indent=1)
     print('sample box', box, 'before', hx(src_rgb), 'after', hx(got), 'target', n.target.upper())

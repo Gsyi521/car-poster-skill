@@ -5,7 +5,7 @@
 
 Layers (back to front): background -> rounded top colour block -> brand row
 (logo + slash + bold-italic model name) -> brand wordmark (partly hidden by the
-roof) -> under-car shadow -> car.  All sizes in canvas pixels.  Relative paths
+roof) -> flat hard-edged under-car shadow band -> car.  All sizes in canvas pixels.  Relative paths
 in params.json are resolved against the params file's folder.
 """
 import sys, os, json, glob
@@ -65,50 +65,75 @@ def shear_img(im, k):
     return im.transform((w + ext, h), Image.AFFINE, (1, k, -k * h if k > 0 else 0, 0, 1, 0), resample=Image.BICUBIC)
 
 
-def blur(a, r):
-    return np.array(Image.fromarray((np.clip(a, 0, 1) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(r))).astype(np.float32) / 255
+def tyre_ground_y(car_rgba, box, meta, scale):
+    """canvas y of the lowest opaque tyre pixel (looked up in the columns of the two wheel centres)."""
+    cx0, cy0, cx1, cy1 = box
+    a = np.array(car_rgba)[..., 3]
+    wheels = meta.get('wheels') or []
+    cols = [int(w[0] * scale) for w in wheels] if len(wheels) == 2 else [int(a.shape[1] * .2), int(a.shape[1] * .8)]
+    ys = []
+    for c in cols:
+        c0, c1 = max(0, c - 12), min(a.shape[1], c + 12)
+        rows = np.where((a[:, c0:c1] > 128).any(1))[0]
+        if len(rows):
+            ys.append(rows.max())
+    return cy0 + (max(ys) if ys else a.shape[0] - 1) + 1
 
 
-def shadow_alpha(P, W, H, car_box, meta, scale):
+def shadow_alpha(P, W, H, car_box, meta, scale, car_rgba=None):
+    """FLAT shadow = what the reference BMW poster has: a solid, hard-edged, single-colour
+    lens/capsule under the car, lower edge flush with the tyre ground line, nothing below it,
+    no blur/gradient.  Geometry is given as fractions of the car width (reference BMW: car 35-1403):
+      x0_frac/x1_frac  start/end of the lens, measured from the car's left edge   (0.019 / 0.950)
+      height           lens thickness in px at 1368 px car width (reference: 18); the slot between the
+                       wheels is additionally filled up to the sill line (fill_between_wheels)
+      cap_frac         length of the tapered, rounded ends                         (0.03)
+      sag_frac         how much the bottom edge rises at the ends (shallow arc)    (0.003)
+    """
     S = P.get('shadow', {})
     if not S.get('enabled', True):
         return None
-    cx0, cy0, cx1, cy1 = car_box           # car box on canvas (cy1 = ground line)
+    style = S.get('style', 'flat')
+    cx0, cy0, cx1, cy1 = car_box
+    cw = cx1 - cx0
+    if style != 'flat':
+        raise SystemExit("shadow.style must be 'flat' (soft shadows were removed: the reference has a hard flat band)")
+    ground = S.get('bottom_y')
+    if ground is None:
+        ground = tyre_ground_y(car_rgba, car_box, meta, scale) if car_rgba is not None else cy1 - 3
+        ground += S.get('bottom_dy', -1)
+    sill = meta.get('sill_y')
+    # lens thickness = reference thickness (BMW: 18 px at 1368 px car width) so the visible ends look the same
+    top = ground - float(S.get('height', 18)) * cw / 1368
+    # the slot between the wheels is filled up to the sill line (hidden behind the car, but a car whose sill sits
+    # higher than the reference's would otherwise show a grey gap between sill and shadow)
+    slab_top = max((cy0 + sill * scale - 3) if sill is not None else top, ground - 60 * cw / 1368)
+    slab_top = min(slab_top, top)
     wheels = meta.get('wheels') or []
-    if len(wheels) == 2:
-        fx, rx = [cx0 + w[0] * scale for w in wheels]
-        r = wheels[0][2] * scale
-    else:
-        fx, rx, r = cx0 + 0.2 * (cx1 - cx0), cx0 + 0.8 * (cx1 - cx0), 0.08 * (cx1 - cx0)
-    sill_y = cy0 + meta.get('sill_y', 0.9 * (cy1 - cy0) / scale) * scale if meta.get('sill_y') is not None else cy1 - 0.1 * (cy1 - cy0)
-    ground = cy1
-    layers = []
-    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    # 1. penumbra: wide soft ellipse centred on the ground line
-    p = S.get('penumbra', {})
-    pa = p.get('opacity', 0.5)
-    ex0, ex1 = cx0 - p.get('pad_x', 20), cx1 + p.get('pad_x', 20)
-    eh = p.get('height', 90)
-    ec_y = ground + p.get('dy', -6)
-    ell = (((xx - (ex0 + ex1) / 2) / ((ex1 - ex0) / 2)) ** 2 + ((yy - ec_y) / (eh / 2)) ** 2) <= 1
-    layers.append(blur(ell.astype(np.float32), p.get('blur', 22)) * pa)
-    # 2. umbra: the dark slot between the wheels, from the sill down to the ground (+ a little below)
-    u = S.get('umbra', {})
-    ua = u.get('opacity', 0.9)
-    ub = np.zeros((H, W), np.float32)
-    y_top = sill_y - u.get('up', 4)
-    y_bot = ground + u.get('below', 10)
-    ub[int(y_top):int(y_bot), int(fx):int(rx)] = 1
-    layers.append(blur(ub, u.get('blur', 7)) * ua)
-    # 3. tyre contact patches
-    t = S.get('tyre', {})
-    ta = t.get('opacity', 0.9)
-    tb = np.zeros((H, W), np.float32)
-    for wx in (fx, rx):
-        w2 = r * t.get('width_frac', 1.25)
-        tb[(((xx - wx) / w2) ** 2 + ((yy - (ground - 2)) / t.get('height', 15)) ** 2) <= 1] = 1
-    layers.append(blur(tb, t.get('blur', 5)) * ta)
-    a = 1 - np.prod([1 - np.clip(l, 0, 1) for l in layers], axis=0)
+    slab = (cx0 + wheels[0][0] * scale, cx0 + wheels[1][0] * scale) if len(wheels) == 2 else (cx0 + .2 * cw, cx0 + .8 * cw)
+    x0 = cx0 + S.get('x0_frac', 0.019) * cw
+    x1 = cx0 + S.get('x1_frac', 0.950) * cw
+    cap = S.get('cap_frac', 0.03) * cw
+    sag = S.get('sag_frac', 0.003) * cw
+    k = 4                                              # supersampling for clean 1-2 px antialiasing
+    X0, X1 = int(x0) - 4, int(x1) + 5
+    Y0, Y1 = int(slab_top) - 4, int(ground) + 6
+    xs = X0 + (np.arange((X1 - X0) * k) + .5) / k
+    ys = Y0 + (np.arange((Y1 - Y0) * k) + .5) / k
+    xx, yy = np.meshgrid(xs, ys)
+    xc, hw = (x0 + x1) / 2, (x1 - x0) / 2
+    bot = ground + 1 - sag * ((xx - xc) / hw) ** 2     # shallow convex arc, flush with tyre bottoms in the middle
+    d = np.minimum(xx - x0, x1 - xx)
+    t = np.where(d >= cap, 1.0, np.sqrt(np.clip(1 - ((cap - d) / cap) ** 2, 0, 1)))
+    mid = (top + bot) / 2
+    half = (bot - top) / 2 * t
+    m = ((yy >= mid - half) & (yy <= mid + half) & (d >= 0))
+    if S.get('fill_between_wheels', True):
+        m |= (xx >= slab[0]) & (xx <= slab[1]) & (yy >= slab_top) & (yy <= bot)
+    m = m.astype(np.float32)
+    m = m.reshape(Y1 - Y0, k, X1 - X0, k).mean((1, 3))
+    a = np.zeros((H, W), np.float32)
+    a[Y0:Y1, X0:X1] = m * S.get('opacity', 1.0)
     return a
 
 
@@ -181,6 +206,7 @@ def main():
 
     # 3. brand wordmark behind the roof
     Wm = P.get('wordmark')
+    wm_geom = None
     if Wm:
         wm = Image.open(rel(Wm['image'])).convert('RGBA')
         a = np.array(wm)
@@ -193,6 +219,7 @@ def main():
         wm = wm.resize((ww, wh), Image.LANCZOS)
         wx = int((Wm.get('center_x', W / 2) * SS) - ww / 2)
         canvas.alpha_composite(wm, (wx, int(Wm['bottom_y'] * SS - wh)))
+        wm_geom = (wx / SS, (Wm['bottom_y'] * SS - wh) / SS, ww / SS, wh / SS, np.array(wm.resize((ww // SS, wh // SS), Image.LANCZOS))[..., 3])
 
     canvas = canvas.resize((W, H), Image.LANCZOS)
 
@@ -207,10 +234,10 @@ def main():
         car = car.filter(ImageFilter.UnsharpMask(1.2, 40, 2))
     cx, cby = Cr['x'], Cr['bottom_y']
     box = (cx, cby - ch, cx + cw, cby)
-    sa = None if no_shadow else shadow_alpha(P, W, H, box, meta, scale)
+    sa = None if no_shadow else shadow_alpha(P, W, H, box, meta, scale, car)
     base_canvas = canvas.copy()
     if sa is not None:
-        sc = hexrgb(P.get('shadow', {}).get('color', '#0A0B0D'))
+        sc = hexrgb(P.get('shadow', {}).get('color', '#1C1C1C'))
         ov = Image.new('RGBA', (W, H), sc + (0,))
         ov.putalpha(Image.fromarray((sa * 255).astype(np.uint8)))
         canvas = Image.alpha_composite(canvas, ov)
@@ -219,6 +246,30 @@ def main():
     if sa is not None:   # shadow-free twin used by compare.py for geometry measurements
         base_canvas.alpha_composite(car, (cx, cby - ch))
         base_canvas.convert('RGB').save(out.rsplit('.', 1)[0] + '_noshadow.png')
+    layout = {}
+    if wm_geom is not None:       # how much of the wordmark does the car hide?  (roof overlap is wanted, wing/last letter is not)
+        wx_, wy_, ww_, wh_, wa = wm_geom
+        ca = np.zeros((H, W), bool)
+        ca[cby - ch:cby, cx:cx + cw] = np.array(car)[..., 3] > 128
+        ox, oy = int(round(wx_)), int(round(wy_))
+        hh, wwid = wa.shape
+        ys0, xs0 = max(0, oy), max(0, ox)
+        sub = wa[ys0 - oy: min(H, oy + hh) - oy, xs0 - ox: min(W, ox + wwid) - ox] > 128
+        hid = sub & ca[ys0: ys0 + sub.shape[0], xs0: xs0 + sub.shape[1]]
+        n_all = max(1, int(sub.sum()))
+        k = max(1, int(sub.shape[1] * 0.12))
+        layout['wordmark'] = {
+            'box': [ox, oy, int(ww_), int(wh_)],
+            'hidden_pct': round(100 * hid.sum() / n_all, 1),
+            'first_letter_hidden_pct': round(100 * hid[:, :k].sum() / max(1, sub[:, :k].sum()), 1),
+            'last_letter_hidden_pct': round(100 * hid[:, -k:].sum() / max(1, sub[:, -k:].sum()), 1)}
+        # roof overlap = rows of the wordmark covered by the car in its central 50 % (ignores the wing at the end)
+        c0, c1 = int(sub.shape[1] * .25), int(sub.shape[1] * .75)
+        rows_cov = np.where(hid[:, c0:c1].any(1))[0]
+        layout['wordmark']['overlap_px_at_roof'] = int(sub.shape[0] - rows_cov.min()) if len(rows_cov) else 0
+        layout['logo'] = {'width': lw // SS, 'height': lh // SS}
+    json.dump(layout, open(out.rsplit('.', 1)[0] + '_layout.json', 'w'), indent=1)
+    print('layout', json.dumps(layout.get('wordmark', {})))
     print('saved', out, canvas.size, 'block', col, 'car box', box)
 
 
