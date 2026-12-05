@@ -1,8 +1,11 @@
 ---
-name: car-poster-from-reference
-description: Use when the user gives a reference poster/wallpaper (brand colour block + logo row + brand lettering + car + title) and a side-view photo of another car or model car and wants the SAME design remade for that car - measure the reference, build assets, generate a flat side-view car, compose, compare and iterate until the layout matches.
----
 
+name: car-poster-from-reference
+description: >-
+  Use when someone gives a reference car poster/wallpaper (colour block + logo
+  row + brand lettering + car) and a side-view photo of another car or model car
+  and wants the same design remade for that car.
+---
 > Scripts: `scripts/` sits next to this SKILL.md. If it is missing, get the full folder from https://github.com/Gsyi521/car-poster-skill/tree/main/car-poster-from-reference (clone https://github.com/Gsyi521/car-poster-skill) and run from that folder.
 
 # car-poster-from-reference
@@ -31,15 +34,17 @@ Work in a scratch folder, e.g. `work/<car>/`, with `assets/` inside it.
    brand's graphic (no fake "M stripes" in other colours, no number art standing in for a logo).
    Same role as the reference graphic: large, centred, roof overlapping its bottom by about the
    same amount as in the reference.
-4. **Shadow = copy the reference's shadow EXACTLY - measure it, do not invent a "nicer" one.**
-   In the reference BMW poster it is a FLAT, SOLID, HARD-EDGED band (one colour, ~#1C1C1C, no blur,
-   no gradient, no lighter ring around it): a thin lens/capsule behind the car whose lower edge is
-   flush with the tyre ground line (a very shallow arc) and with NOTHING below the tyre line; it
-   shows as a dark slab under the sills and as small rounded, tapering tips just past the front
-   and rear overhangs. A soft/blurred "dark ring then light ring" halo is WRONG (the user rejected it).
-   `measure_ref.py` reports it (`shadow`: colour, x0_frac/x1_frac, bottom y); `compose.py` draws it
-   (`shadow.style: "flat"`, the only style). If the reference has no shadow, use the same flat band
-   with the BMW numbers (colour #1C1C1C, x 1.8 %-94.8 % of the car width).
+4. **Shadow = the generator side-view's OWN shadow (DEFAULT).** Do not invent a flat hard band, and
+   do not substitute a procedural stand-in, when the generated image is available. Keep
+   `car_gen.jpg` (the white-background studio render from step 2c) in the work folder. `compose.py`
+   default is `shadow.style: "extract"`: it locates the cut-out car in that image, takes the
+   darkening relative to white everywhere the car is transparent (the real contact patch, sill
+   curtain and ambient falloff), and places it under the poster car with the same scale and origin.
+   Set `shadow.extract_from` if the file is not named `car_gen.jpg`. Multiply the density as black
+   onto the poster background (do not paste the white-background RGB, or you will get a light halo
+   on a grey poster). `style: "soft"` is the procedural fallback only when no generator image is
+   kept. `style: "flat"` is the old hard band, only if the user asks for it. Do NOT paint a solid
+   grey pill.
 5. **Logo row = official brand crest/logo + thin slash + bold-italic model name**, text colour and
    cap height measured from the reference.
 6. **Car = flat, clean side view of THIS car** (same colour, wheels, facing the same way as the
@@ -71,10 +76,9 @@ the last band (graphic + car): `graphic_top`, `car.bottom_dark_y` (tyre bottom),
 Also LOOK at the reference (crop the car band and the brand row with PIL and view them) and
 write a short layout spec: block % of height, logo size, slash size/gaps, text cap height (the
 height of a capital letter segment), graphic footprint, how much the roof covers the graphic,
-car width %, car bottom y, and the SHADOW (`shadow` block of the spec: colour, left/right tip as a
-fraction of the car width, bottom edge y, `nonbg_px_below_tyre_line` = 0). Crop the reference
-rows (tyre bottom - 90 ... + 40) and zoom the two ends (save the crops under NEW file names, the
-image viewer caches by path) and look at the shadow's shape before you build anything.
+car width %, car bottom y, and the SHADOW of the *reference* (kept for layout geometry). For the result poster use the soft
+natural shadow (rule 4), not a copy of a flat reference band. Crop the generator side-view under
+the tyres (save crops under NEW file names) and match that look.
 `examples/reference_spec.example.json` shows a real output.
 
 ## Step 2 - assets
@@ -118,10 +122,13 @@ background, no white fringe); `--hard-alpha` is the old jagged binary mask - do 
 **Enclosed background (holes):** white studio background that is NOT connected to the outside - the cockpit /
 halo opening, the gap between a tyre and the wing/floor, rear-wing slots, an open-top cabin, the airbox mouth -
 is NOT removed by the outer flood fill. `cutout.py --fill-holes` (default on; `--no-fill-holes` to disable)
-makes flat near-white blobs transparent when they are thick (inscribed radius >= `--hole-min-thickness` x car
-width, default 0.35 %) so thin white livery lettering / logos / tyre print are kept; it prints each
-`hole cleared: bbox ... r ..`. Tune `--hole-white` (default 225) / `--hole-min-thickness` if a gap stays white
-or a white livery panel (large white area) disappears. The poster background shows through the cleared holes.
+makes blobs transparent that equal the studio colour (`--hole-tol`, default 8) AND are thick (opening radius
+`--hole-min-thickness` x car width, default 0.35 %), so painted (shaded) white livery and thin white lettering / logos /
+stripes / tyre print are kept; it prints each `hole cleared: bbox ...`. Extra tools: `--leak-open` (default on) cuts
+thin background tentacles that leak into the car along pure-white stripes touching the silhouette;
+`--hole-extra '#E0E1E1@x0,y0,x1,y1'` also clears flat grey window glass inside a box (box mandatory);
+`--hole-keep x0,y0,x1,y1` protects a swoosh painted exactly studio-white; `--sill-y N` removes a generator ground
+shadow left under a low splitter/diffuser. The poster background shows through the cleared holes.
 Open `car_cut_check.png` (magenta background): no white halo, NO WHITE INSIDE THE CAR (gaps between wheels/wings, cockpit, windows of open cars), tyres whole, ground shadow gone,
 sill/bumper not clipped, and zoom the front lip / lowest edges: they must be smooth (no steps). If the sill line was mis-detected pass `--sill-y N` / `--ground-y N`
 (pixels of the image you pass in, i.e. the upscaled one), wheels with `--wheels cx,cy,r cx,cy,r`, or `--bg-tol 12` for greyish backgrounds.
@@ -168,11 +175,11 @@ Copy `params.example.json` to `work/params.json` and fill EVERY number from the 
 * `car`: `width` = reference car width (band_x1-band_x0), `x` = band_x0, `bottom_y` such that the
   tyre bottom lands on `car.bottom_dark_y` of the reference (tyre bottom is ~3 px above the image
   bottom edge; check in step 4).
-* `shadow`: `{"enabled": true, "style": "flat", "color": "<reference shadow colour>"}`; everything else
-  defaults to the BMW reference proportions (`x0_frac` 0.019, `x1_frac` 0.950 of the car width,
-  `height` 18 px at 1368 px car width, `cap_frac` 0.03 tapered round tips, `sag_frac` 0.003 arc,
-  bottom edge = detected tyre bottom; the slot between the wheels is filled up to the sill line).
-  Override a number only if `measure_ref.py` shows the reference differs. No blur, no opacity < 1.
+* `shadow`: default `{"enabled": true, "style": "extract", "extract_from": "car_gen.jpg"}`.
+  This lifts the generator image's own shadow and aligns it to the poster car. Leave
+  `extract_gain` at 1.0 unless the user asks to strengthen or weaken it. `style: "soft"` is the
+  procedural fallback (tyre contact + sill curtain + ambient) when no generator image is kept.
+  `style: "flat"` with `color` is the legacy hard band only.
 ```
 python3 scripts/compose.py work/params.json work/out.png
 ```
@@ -202,7 +209,7 @@ and walk the checklist:
 | car tyre-bottom y | +-6 px |
 | car width / left / right | +-3 % of canvas |
 | roof overlaps wordmark about like the reference | +-15 px |
-| shadow = flat hard-edged band, colour, bottom edge, tips like the reference; nothing below the tyre line | compare.py rows + view `*_shadow.png` (ref above, result below, ends zoomed) |
+| shadow matches the generator side-view (same shape, softness, tyre contact); not a flat hard pill | compare.py extract/soft rows + view a crop of `car_gen.jpg` above the poster shadow |
 | logo width ratio <= 2.0 (oval crest) | compare.py |
 | wordmark: not hidden by wing (first/last letter <= 35 %), roof overlap 35 +-15 px | compare.py |
 | car source px / poster px >= 1.5; lower-edge stair-steps p95 <= 0.25 px; `cmp_edges.png` smooth | compare.py + visual |
@@ -222,8 +229,8 @@ the FIX list is empty and the visual checklist passes; after 4 rounds report wha
 ## Pitfalls
 * White left INSIDE the car (cockpit/halo opening, gap between tyre and wing/diffuser, rear-wing slot, airbox mouth):
   enclosed background survives the outer flood fill. `cutout.py` clears it by default (`--fill-holes`); check
-  `car_cut_check.png` (magenta) at full resolution - zoom every gap - and tune `--hole-white` / `--hole-min-thickness`.
-  A big white livery area that vanished means the threshold is too low: raise `--hole-min-thickness` or `--no-fill-holes`.
+  `car_cut_check.png` (magenta) at full resolution - zoom every gap - and tune `--hole-min-thickness` / `--hole-extra` / `--hole-keep` / `--sill-y`.
+  A big white livery area that vanished: `--hole-keep x0,y0,x1,y1`, raise `--hole-min-thickness`, or `--no-fill-holes`.
 * Image tool returned a mint/grey car for a blue car -> always run `recolor.py`.
 * Jagged front lip / sills -> the car was cut out at generator resolution or with a hard mask:
   rerun `upscale.py` + `cutout.py` (soft matte). Never sharpen the alpha channel.
@@ -237,8 +244,9 @@ the FIX list is empty and the visual checklist passes; after 4 rounds report wha
 * Car cropped by the generator or facing the wrong way -> regenerate / flip first.
 * Wordmark SVG from a logo site includes a white background or a trademark symbol -> view it,
   use `prep_asset.py` (bg strip) or another source file.
-* Do not skip the shadow, and do not "improve" it: no blur, no halo, no penumbra, nothing below the
-  tyre line; copy the reference's flat band. Do not use the reference brand's colours/stripes/letters anywhere.
+* Do not skip the shadow. Default is the generator image's own shadow (`style: "extract"`, keep `car_gen.jpg`). Do not go back to a flat hard pill unless the user asks for `style: "flat"`. Use `style: "soft"` only if the generator image was not kept.
+  Soft is the default: contact + sill + ambient, multiply-darkened. A soft skirt a few px below the
+  tyre line is expected; a huge puddle is not. Do not use the reference brand's colours/stripes/letters anywhere.
 * Black / carbon / white cars: `recolor.py --sample-only` (no recolour), block colour = body median.
 * Oval crest, long title, wide wordmark: INFO rows are expected, but obey the logo-width and wordmark
   occlusion checks above.

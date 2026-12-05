@@ -5,7 +5,7 @@
 
 Layers (back to front): background -> rounded top colour block -> brand row
 (team logo + slash + bold-italic team name) -> roof lettering (official wordmark image OR plain
-text + font, partly hidden by the car) -> flat hard-edged under-car shadow band -> car.  All sizes in canvas pixels.  Relative paths
+text + font, partly hidden by the car) -> soft natural under-car ground shadow (or flat/extract) -> car.  All sizes in canvas pixels.  Relative paths
 in params.json are resolved against the params file's folder.
 """
 import sys, os, json, glob
@@ -149,33 +149,177 @@ def tyre_ground_y(car_rgba, box, meta, scale):
     return cy0 + (max(ys) if ys else a.shape[0] - 1) + 1
 
 
-def shadow_alpha(P, W, H, car_box, meta, scale, car_rgba=None):
-    """FLAT shadow = what the reference BMW poster has: a solid, hard-edged, single-colour
-    lens/capsule under the car, lower edge flush with the tyre ground line, nothing below it,
-    no blur/gradient.  Geometry is given as fractions of the car width (reference BMW: car 35-1403):
-      x0_frac/x1_frac  start/end of the lens, measured from the car's left edge   (0.019 / 0.950)
-      height           lens thickness in px at 1368 px car width (reference: 18); the slot between the
-                       wheels is additionally filled up to the sill line (fill_between_wheels)
-      cap_frac         length of the tapered, rounded ends                         (0.03)
-      sag_frac         how much the bottom edge rises at the ends (shallow arc)    (0.003)
+
+def _gaussian_blur_f32(a, radius):
+    """Blur a float32 HxW array with a Gaussian of the given pixel radius (0 = no-op)."""
+    if radius is None or radius <= 0:
+        return a
+    # Pillow box-approx Gaussian; convert via 8-bit then back would crush soft tips, so use
+    # a separable float kernel.
+    sigma = max(0.5, float(radius) / 2.0)
+    half = max(1, int(round(sigma * 3)))
+    x = np.arange(-half, half + 1, dtype=np.float32)
+    k = np.exp(-(x * x) / (2 * sigma * sigma))
+    k /= k.sum()
+    # horizontal
+    pad = np.pad(a, ((0, 0), (half, half)), mode='edge')
+    h = np.zeros_like(a)
+    for i, w in enumerate(k):
+        h += w * pad[:, i:i + a.shape[1]]
+    # vertical
+    pad = np.pad(h, ((half, half), (0, 0)), mode='edge')
+    out = np.zeros_like(a)
+    for i, w in enumerate(k):
+        out += w * pad[i:i + a.shape[0], :]
+    return out
+
+
+def _ellipse_mask(H, W, cx, cy, rx, ry):
+    """Soft-edged unit disc via analytic falloff inside the ellipse (1 at centre -> 0 at rim)."""
+    ys = np.arange(H, dtype=np.float32)[:, None]
+    xs = np.arange(W, dtype=np.float32)[None, :]
+    nx = (xs - cx) / max(rx, 1e-3)
+    ny = (ys - cy) / max(ry, 1e-3)
+    r2 = nx * nx + ny * ny
+    m = np.clip(1.0 - r2, 0.0, 1.0)
+    return m * m  # smoothstep-ish (C1 at rim)
+
+
+def _soft_shadow_density(P, W, H, car_box, meta, scale, car_rgba=None):
+    """Natural soft ground shadow matching a studio side-view render (measured on a
+    generator image of a 488 Pista: cw≈1151, R≈100).
+
+    Three multiply-layers (densities 0..1, black over the poster bg):
+      1. broad ambient ellipse  - light, very soft, tips past the overhangs
+      2. sill band              - darker soft capsule under the side skirts between the wheels
+      3. tyre contact ellipses  - almost-black, tighter, at each tyre contact patch
+
+    Defaults (fractions of car width `cw` or wheel radius `R`):
+      ambient_x0_frac / ambient_x1_frac   -0.02 / 1.02   (tips ~0.02 cw past each end)
+      ambient_y_below_frac_R               0.08          (soft falloff below tyre line)
+      ambient_y_above_frac_R               0.35
+      ambient_opacity                      0.22
+      ambient_blur_frac_R                  0.18
+      sill_opacity                         0.78
+      sill_blur_frac_R                     0.10
+      sill_pad_x_frac_R                    0.15          (band starts/ends outside wheel centres)
+      contact_rx_frac_R / contact_ry_frac_R  0.55 / 0.14
+      contact_opacity                      0.92
+      contact_blur_frac_R                  0.04
     """
     S = P.get('shadow', {})
-    if not S.get('enabled', True):
-        return None
-    style = S.get('style', 'flat')
+    cx0, cy0, cx1, cy1 = car_box
+    cw = float(cx1 - cx0)
+    ground = S.get('bottom_y')
+    if ground is None:
+        ground = tyre_ground_y(car_rgba, car_box, meta, scale) if car_rgba is not None else cy1 - 3
+        ground += S.get('bottom_dy', 0)
+    wheels = meta.get('wheels') or []
+    if len(wheels) >= 2:
+        wcx = [cx0 + wheels[0][0] * scale, cx0 + wheels[1][0] * scale]
+        R = float(wheels[0][2]) * scale
+    else:
+        wcx = [cx0 + 0.22 * cw, cx0 + 0.78 * cw]
+        R = 0.08 * cw
+    R = max(R, 8.0)
+    sill = meta.get('sill_y')
+    sill_y = (cy0 + sill * scale) if sill is not None else (ground - 0.45 * R)
+
+    dens = np.zeros((H, W), np.float32)
+
+    # --- 1. ambient ---
+    ax0 = cx0 + S.get('ambient_x0_frac', -0.02) * cw
+    ax1 = cx0 + S.get('ambient_x1_frac', 1.02) * cw
+    ay_below = S.get('ambient_y_below_frac_R', 0.08) * R
+    ay_above = S.get('ambient_y_above_frac_R', 0.35) * R
+    acx = 0.5 * (ax0 + ax1)
+    acy = ground - 0.25 * ay_above   # centre a bit above the tyre line
+    arx = 0.5 * (ax1 - ax0)
+    ary = 0.5 * (ay_above + ay_below) + 0.15 * ay_above
+    amb = _ellipse_mask(H, W, acx, acy, arx, ary)
+    amb = _gaussian_blur_f32(amb, S.get('ambient_blur_frac_R', 0.18) * R)
+    dens = np.maximum(dens, amb * S.get('ambient_opacity', 0.22))
+
+    # --- 2. sill band: vertical falloff under the skirts between the wheels ---
+    # Measured on car_gen: dens ~0.84 mid-slot just under the sill, falling to ~0.06 at the
+    # tyre line and ~0 within ~0.08 R below it. Not a floating pill - a curtain from the sill.
+    pad = S.get('sill_pad_x_frac_R', 0.25) * R
+    sx0, sx1 = min(wcx) - pad, max(wcx) + pad
+    # never start the curtain more than ~1.2 R above the tyre line
+    if sill_y > ground or sill_y < ground - 1.2 * R:
+        sill_y = ground - 0.45 * R
+    top = min(sill_y + 1, ground - 0.20 * R)
+    top = max(top, ground - 1.2 * R)
+    bot = ground + S.get('sill_y_below_frac_R', 0.06) * R
+    ys = np.arange(H, dtype=np.float32)[:, None]
+    xs = np.arange(W, dtype=np.float32)[None, :]
+    # vertical profile: high under sill, decaying toward / past the tyre line
+    # use a smooth cosine-ish falloff from top -> bot
+    # vprof is 0 ABOVE the sill, 1 at the sill, and decays to 0 at bot.
+    # (t=0 above `top` must not stay at 1 - that painted a dark column up the poster.)
+    t = np.clip((ys - top) / max(bot - top, 1.0), 0.0, 1.0)
+    vprof = (1.0 - t) * (1.0 - t)   # denser near sill, soft near ground
+    vprof = np.where(ys < top, 0.0, vprof)
+    # also a small residual just below ground (matches the soft skirt)
+    below = np.clip((ys - ground) / max(0.08 * R, 1.0), 0.0, 1.0)
+    vprof = np.where(ys >= ground, np.maximum(vprof, (1.0 - below) * 0.15), vprof)
+    # horizontal gate: full between wheels, soft cosine tips outside
+    tip = max(0.35 * R, 1.0)
+    hx = np.ones((1, W), np.float32)
+    hx = np.where(xs < sx0, np.clip(1.0 - (sx0 - xs) / tip, 0, 1), hx)
+    hx = np.where(xs > sx1, np.clip(1.0 - (xs - sx1) / tip, 0, 1), hx)
+    # soften the outer tips further with a gentle cosine
+    hx = hx * hx
+    sill_m = (vprof * hx).astype(np.float32)
+    sill_m = _gaussian_blur_f32(sill_m, S.get('sill_blur_frac_R', 0.12) * R)
+    dens = np.maximum(dens, sill_m * S.get('sill_opacity', 0.82))
+
+    # --- 3. tyre contact patches ---
+    crx = S.get('contact_rx_frac_R', 0.55) * R
+    cry = S.get('contact_ry_frac_R', 0.14) * R
+    cblur = S.get('contact_blur_frac_R', 0.04) * R
+    cop = S.get('contact_opacity', 0.92)
+    for wx in wcx:
+        c = _ellipse_mask(H, W, wx, ground - 0.15 * cry, crx, cry)
+        c = _gaussian_blur_f32(c, cblur)
+        dens = np.maximum(dens, c * cop)
+
+    dens *= S.get('opacity', 1.0)
+    dens = np.clip(dens, 0.0, 1.0)
+    # do not let the soft shadow climb onto the car body above the sill: anything
+    # above the sill and outside the wheel columns is zeroed after a small feather
+    if car_rgba is not None:
+        ca = np.array(car_rgba)[..., 3] > 8
+        car_mask = np.zeros((H, W), bool)
+        y0b, y1b = int(cy0), int(cy1)
+        x0b, x1b = int(cx0), int(cx1)
+        y0b, y1b = max(0, y0b), min(H, y1b)
+        x0b, x1b = max(0, x0b), min(W, x1b)
+        # car_rgba is already resized to poster car size
+        ch, cw_i = ca.shape
+        # place into canvas coords
+        yy0, xx0 = int(cy0), int(cx0)
+        ys0, xs0 = max(0, yy0), max(0, xx0)
+        sub = ca[ys0 - yy0: min(H, yy0 + ch) - yy0, xs0 - xx0: min(W, xx0 + cw_i) - xx0]
+        car_mask[ys0: ys0 + sub.shape[0], xs0: xs0 + sub.shape[1]] = sub
+        # kill density where the car body is opaque AND above (ground - small margin),
+        # so the shadow stays under / beside the tyres, not painted on doors
+        above = np.arange(H)[:, None] < (ground - 0.55 * R)
+        dens = np.where(car_mask & above, 0.0, dens).astype(np.float32)
+    return dens
+
+
+def _flat_shadow_alpha(P, W, H, car_box, meta, scale, car_rgba=None):
+    """Original FLAT hard-edged band (kept as style 'flat')."""
+    S = P.get('shadow', {})
     cx0, cy0, cx1, cy1 = car_box
     cw = cx1 - cx0
-    if style != 'flat':
-        raise SystemExit("shadow.style must be 'flat' (soft shadows were removed: the reference has a hard flat band)")
     ground = S.get('bottom_y')
     if ground is None:
         ground = tyre_ground_y(car_rgba, car_box, meta, scale) if car_rgba is not None else cy1 - 3
         ground += S.get('bottom_dy', -1)
     sill = meta.get('sill_y')
-    # lens thickness = reference thickness (BMW: 18 px at 1368 px car width) so the visible ends look the same
     top = ground - float(S.get('height', 18)) * cw / 1368
-    # the slot between the wheels is filled up to the sill line (hidden behind the car, but a car whose sill sits
-    # higher than the reference's would otherwise show a grey gap between sill and shadow)
     slab_top = max((cy0 + sill * scale - 3) if sill is not None else top, ground - 60 * cw / 1368)
     slab_top = min(slab_top, top)
     wheels = meta.get('wheels') or []
@@ -184,14 +328,14 @@ def shadow_alpha(P, W, H, car_box, meta, scale, car_rgba=None):
     x1 = cx0 + S.get('x1_frac', 0.950) * cw
     cap = S.get('cap_frac', 0.03) * cw
     sag = S.get('sag_frac', 0.003) * cw
-    k = 4                                              # supersampling for clean 1-2 px antialiasing
+    k = 4
     X0, X1 = int(x0) - 4, int(x1) + 5
     Y0, Y1 = int(slab_top) - 4, int(ground) + 6
     xs = X0 + (np.arange((X1 - X0) * k) + .5) / k
     ys = Y0 + (np.arange((Y1 - Y0) * k) + .5) / k
     xx, yy = np.meshgrid(xs, ys)
     xc, hw = (x0 + x1) / 2, (x1 - x0) / 2
-    bot = ground + 1 - sag * ((xx - xc) / hw) ** 2     # shallow convex arc, flush with tyre bottoms in the middle
+    bot = ground + 1 - sag * ((xx - xc) / hw) ** 2
     d = np.minimum(xx - x0, x1 - xx)
     t = np.where(d >= cap, 1.0, np.sqrt(np.clip(1 - ((cap - d) / cap) ** 2, 0, 1)))
     mid = (top + bot) / 2
@@ -204,6 +348,205 @@ def shadow_alpha(P, W, H, car_box, meta, scale, car_rgba=None):
     a = np.zeros((H, W), np.float32)
     a[Y0:Y1, X0:X1] = m * S.get('opacity', 1.0)
     return a
+
+
+def _resolve_extract_src(S, base_dir):
+    """Prefer the original generator image (not the upscaled one) so the shadow
+    matches what the user saw in the side-view render."""
+    src = S.get('extract_from')
+    if src:
+        if not os.path.isabs(src):
+            src = os.path.join(base_dir, src)
+        if os.path.exists(src):
+            return src
+        raise SystemExit("shadow.extract_from not found: %s" % src)
+    for name in ('car_gen.jpg', 'car_gen.png', 'car_gen.jpeg', 'car_gen.webp',
+                 'car_gen_hr.png', 'car_gen_hr.jpg'):
+        p = os.path.join(base_dir, name)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def _resolve_extract_car(S, P, base_dir):
+    p = S.get('extract_car')
+    if not p:
+        img = (P.get('car') or {}).get('image')
+        if img:
+            p = img
+    if not p:
+        for name in ('assets/car_cut.png', 'assets/car_final.png', 'car_cut.png'):
+            q = os.path.join(base_dir, name)
+            if os.path.exists(q):
+                return q
+        return None
+    if not os.path.isabs(p):
+        p = os.path.join(base_dir, p)
+    return p if os.path.exists(p) else None
+
+
+def _match_cut_in_src(src_rgb, cut_rgba):
+    """Locate the cut-out car inside the generator image. Returns (x0, y0, scale)
+    such that cut pixel (u, v) maps to src (x0 + u*scale, y0 + v*scale)."""
+    try:
+        import cv2
+    except ImportError:
+        cv2 = None
+    cut = np.array(cut_rgba)
+    cut_rgb, cut_al = cut[..., :3], cut[..., 3]
+    src = np.array(src_rgb.convert('RGB'))
+    Hs, Ws = src.shape[:2]
+    Hc, Wc = cut_rgb.shape[:2]
+    # Candidate scales: 1 (same res) and src/cut relationships (cut often comes from 2x HR).
+    cands = {1.0}
+    for up in (2, 3, 4, 8):
+        cands.add(1.0 / up)
+        # generator often 1280x720, upscaled 2x/4x
+        cands.add(Ws / (1280.0 * up))
+        cands.add(Ws / (1024.0 * up))
+    if Wc > Ws:
+        cands.add(Ws / float(max(Wc, 1)))
+        cands.add(Ws / float(Wc + 80))
+    scales = [s for s in sorted(cands) if 8 <= Wc * s <= Ws and 8 <= Hc * s <= Hs]
+    if not scales:
+        scales = [min(1.0, (Ws - 2) / float(Wc), (Hs - 2) / float(Hc))]
+
+    best = None  # (score, x0, y0, scale)
+    for sc in scales:
+        tw, th = max(1, int(round(Wc * sc))), max(1, int(round(Hc * sc)))
+        if tw >= Ws or th >= Hs:
+            continue
+        if cv2 is not None:
+            tmpl = cv2.resize(cut_rgb, (tw, th), interpolation=cv2.INTER_AREA)
+            mask = cv2.resize(cut_al, (tw, th), interpolation=cv2.INTER_AREA)
+            try:
+                res = cv2.matchTemplate(src, tmpl, cv2.TM_CCORR_NORMED, mask=mask)
+                _, score, _, loc = cv2.minMaxLoc(res)
+            except cv2.error:
+                gsrc = cv2.cvtColor(src, cv2.COLOR_RGB2GRAY)
+                gtmpl = cv2.cvtColor(tmpl, cv2.COLOR_RGB2GRAY)
+                res = cv2.matchTemplate(gsrc, gtmpl, cv2.TM_CCOEFF_NORMED)
+                _, score, _, loc = cv2.minMaxLoc(res)
+        else:
+            # Slow-ish but rare fallback: skip fine match, centre by opaque bbox later.
+            score, loc = -1, (0, 0)
+        if best is None or score > best[0]:
+            best = (float(score), int(loc[0]), int(loc[1]), tw / float(Wc))
+    if best is None or best[0] < 0.5:
+        raise SystemExit(
+            "extract shadow: could not locate the cut-out car in the generator image "
+            "(best score %s)" % (None if best is None else round(best[0], 3)))
+    return best[1], best[2], best[3], best[0]
+
+
+def _extract_shadow_density(P, W, H, car_box, meta, scale, base_dir):
+    """Use the generator side-view's OWN shadow, pixel-for-pixel.
+
+    Load the white-background generator image, mask out the car with the cut-out
+    alpha (aligned by template match), take darkening relative to white, and
+    place it on the poster with the same scale and origin as the poster car.
+    """
+    S = P.get('shadow', {})
+    src_path = _resolve_extract_src(S, base_dir)
+    if not src_path:
+        raise SystemExit(
+            "shadow.style 'extract' needs the generator side-view image "
+            "(shadow.extract_from, or car_gen.jpg in the work folder)")
+    car_path = _resolve_extract_car(S, P, base_dir)
+    if not car_path:
+        raise SystemExit("extract shadow: no cut-out car image (car.image) to align with")
+
+    gen = Image.open(src_path).convert('RGB')
+    cut = Image.open(car_path).convert('RGBA')
+    x0, y0, sc, score = _match_cut_in_src(gen, cut)
+    print('extract: %s  cut %s  located at (%d,%d) scale %.4f  match %.3f' %
+          (src_path, car_path, x0, y0, sc, score))
+
+    src = np.asarray(gen).astype(np.float32)
+    Hg, Wg = src.shape[:2]
+    # robust white: median of a thin top/edge border
+    border = np.concatenate([src[0:4].reshape(-1, 3), src[-4:].reshape(-1, 3),
+                             src[:, 0:4].reshape(-1, 3), src[:, -4:].reshape(-1, 3)])
+    bg = float(np.median(border))
+    if bg < 200:
+        bg = 255.0
+    L = src.mean(2)
+    dens_src = np.clip((bg - L) / max(bg, 1.0), 0.0, 1.0)
+
+    # place cut alpha into generator coords
+    tw, th = max(1, int(round(cut.width * sc))), max(1, int(round(cut.height * sc)))
+    al = np.array(cut.resize((tw, th), Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS).split()[-1]).astype(np.float32) / 255.0
+    alpha_map = np.zeros((Hg, Wg), np.float32)
+    ys0, xs0 = max(0, y0), max(0, x0)
+    ys1, xs1 = min(Hg, y0 + th), min(Wg, x0 + tw)
+    alpha_map[ys0:ys1, xs0:xs1] = al[ys0 - y0: ys1 - y0, xs0 - x0: xs1 - x0]
+
+    # Kill the 1-px AA halo around the upper silhouette, but do not eat the
+    # contact shadow under the tyres / sill (dilate only above the sill).
+    sill = (meta or {}).get('sill_y')
+    if sill is not None:
+        sill_src = y0 + float(sill) * sc
+    else:
+        wheels = (meta or {}).get('wheels') or []
+        if wheels:
+            sill_src = y0 + (wheels[0][1] + 0.15 * wheels[0][2]) * sc
+        else:
+            sill_src = y0 + 0.75 * th
+    al_img = Image.fromarray((np.clip(alpha_map, 0, 1) * 255).astype(np.uint8), 'L')
+    rad = max(3, int(round(3 * sc / 0.5)))  # ~3 px at gen res (sc≈0.5 from hr cut)
+    if rad % 2 == 0:
+        rad += 1
+    al_dil = np.asarray(al_img.filter(ImageFilter.MaxFilter(rad))).astype(np.float32) / 255.0
+    rows = np.arange(Hg, dtype=np.float32)[:, None]
+    alpha_kill = np.where(rows < (sill_src - 2), al_dil, alpha_map)
+    dens_src = dens_src * (1.0 - alpha_kill)
+    # tiny leftover edge dots: drop isolated very weak pixels far above the ground
+    dens_src = dens_src.astype(np.float32)
+
+    cx0, cy0, cx1, cy1 = car_box
+    cw = float(cx1 - cx0)
+    # gen pixel -> poster pixel, using the same origin/scale as the poster car
+    # cut (u,v) -> poster (cx0 + u * cw/cut.w, cy0 + v * ch_ratio)
+    # cut (u,v) -> gen (x0 + u*sc, y0 + v*sc)
+    s = (cw / float(cut.width)) / sc
+    dest_w = max(1, int(round(Wg * s)))
+    dest_h = max(1, int(round(Hg * s)))
+    strip_i = Image.fromarray((np.clip(dens_src, 0, 1) * 255).astype(np.uint8), 'L')
+    strip_i = strip_i.resize((dest_w, dest_h), Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS)
+    strip_r = np.asarray(strip_i).astype(np.float32) / 255.0
+    dx = int(round(cx0 - x0 * s))
+    dy = int(round(cy0 - y0 * s))
+    dens = np.zeros((H, W), np.float32)
+    ys0, xs0 = max(0, dy), max(0, dx)
+    ys1, xs1 = min(H, dy + dest_h), min(W, dx + dest_w)
+    dens[ys0:ys1, xs0:xs1] = strip_r[ys0 - dy: ys1 - dy, xs0 - dx: xs1 - dx]
+    dens *= S.get('opacity', 1.0)
+    dens *= S.get('extract_gain', 1.0)
+    return np.clip(dens, 0.0, 1.0)
+
+
+def shadow_alpha(P, W, H, car_box, meta, scale, car_rgba=None, base_dir='.'):
+    """Return a HxW float32 darkening map (0..1) for the under-car shadow.
+
+    Styles:
+      'extract' (DEFAULT when a generator image is available) - the side-view
+                 render's own shadow, aligned to the poster car.
+      'soft'    - procedural layered contact + sill + ambient (fallback / no gen image).
+      'flat'    - original hard-edged solid band (legacy).
+    """
+    S = P.get('shadow', {})
+    if not S.get('enabled', True):
+        return None
+    style = S.get('style')
+    if not style:
+        style = 'extract' if _resolve_extract_src(S, base_dir) else 'soft'
+    if style == 'soft':
+        return _soft_shadow_density(P, W, H, car_box, meta, scale, car_rgba)
+    if style == 'flat':
+        return _flat_shadow_alpha(P, W, H, car_box, meta, scale, car_rgba)
+    if style == 'extract':
+        return _extract_shadow_density(P, W, H, car_box, meta, scale, base_dir)
+    raise SystemExit("shadow.style must be 'extract' (default), 'soft', or 'flat' (got %r)" % style)
 
 
 def main():
@@ -316,12 +659,17 @@ def main():
         car.putalpha(al)
     cx, cby = Cr['x'], Cr['bottom_y']
     box = (cx, cby - ch, cx + cw, cby)
-    sa = None if no_shadow else shadow_alpha(P, W, H, box, meta, scale, car)
+    sa = None if no_shadow else shadow_alpha(P, W, H, box, meta, scale, car, base_dir=base)
     base_canvas = canvas.copy()
     if sa is not None:
-        sc = hexrgb(P.get('shadow', {}).get('color', '#1C1C1C'))
+        style = P.get('shadow', {}).get('style', 'soft')
+        # soft/extract: multiply-darken with black (density = darkening). flat: solid paint colour.
+        if style == 'flat':
+            sc = hexrgb(P.get('shadow', {}).get('color', '#1C1C1C'))
+        else:
+            sc = (0, 0, 0)
         ov = Image.new('RGBA', (W, H), sc + (0,))
-        ov.putalpha(Image.fromarray((sa * 255).astype(np.uint8)))
+        ov.putalpha(Image.fromarray((np.clip(sa, 0, 1) * 255).astype(np.uint8)))
         canvas = Image.alpha_composite(canvas, ov)
     canvas.alpha_composite(car, (cx, cby - ch))
     canvas.convert('RGB').save(out)

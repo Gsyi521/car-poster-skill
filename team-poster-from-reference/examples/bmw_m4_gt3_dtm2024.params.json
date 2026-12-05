@@ -1,0 +1,57 @@
+{
+ "_comment": "Team poster, BMW M4 GT3 'Schaeffler' DTM 2024 on the AMG GT3 team reference (1440x3120).",
+ "canvas": {
+  "width": 1440,
+  "height": 3120,
+  "bg": "#D2D2D2"
+ },
+ "block": {
+  "height": 1084,
+  "radius": 65,
+  "color": "#017A4E"
+ },
+ "row": {
+  "center_y": 1485.5,
+  "logo": "assets/bmw_logo.png",
+  "logo_height": 90,
+  "gap_logo_slash": 18,
+  "slash": {
+   "dx": 46,
+   "height": 110,
+   "width": 3,
+   "center_y": 1485.5
+  },
+  "gap_slash_text": 43,
+  "text": "BMW M4 GT3",
+  "font": "auto",
+  "font_variation": "Bold Italic",
+  "cap_height": 56,
+  "baseline_y": 1509,
+  "text_color": "#343434",
+  "italic_shear": 0
+ },
+ "wordmark": {
+  "text": "DTM-2024",
+  "font": "fonts/EBGaramond.ttf",
+  "font_weight": 450,
+  "color": "#000000",
+  "cap_height": 150,
+  "center_x": 720,
+  "bottom_y": 2226
+ },
+ "car": {
+  "image": "assets/car_final.png",
+  "width": 1411,
+  "x": 16,
+  "bottom_y": 2568,
+  "sharpen": true
+ },
+ "shadow": {
+  "enabled": true,
+  "style": "flat",
+  "color": "#1E1E1E",
+  "x0_frac": 0.0184,
+  "x1_frac": 0.945
+ },
+ "_cutout_cmd": "cutout.py car_gen_hr.png assets/car_cut.png --hole-extra '#E0E1E1@2300,900,4150,1350' --hole-keep 3640,950,4100,1270 --hole-keep 3400,1180,3620,1270 --sill-y 2003; recolor.py --target '#017A4E'"
+}

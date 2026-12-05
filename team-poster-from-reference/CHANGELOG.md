@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2
+* `cutout.py` (shared with car skill v3.2): hole fill rewritten (studio-colour candidates + opening instead of connected near-white components), `--leak-open`, `--hole-extra` (window glass), `--hole-keep` (pure-white livery), `--hole-tol` replaces `--hole-white`. Skill: cut-out step + pitfalls (white livery on white studio, closed cabins, `--sill-y` for shadow under low splitters).
+* Test: BMW M4 GT3 (Schaeffler DTM 2024, Wittmann) with BMW roundel row and `DTM-2024` roof lettering (EB Garamond 450, `center_x` 720 so the last digit clears the rear wing) - FIX list empty. Livery colour sampled from BMW press renders (`recolor.py --target`).
+
 ## v1.1
 * `cutout.py` (shared with car skill v3.1): `--fill-holes` default on - enclosed white background (cockpit/halo, tyre-to-front-wing gap, rear-wing slot, airbox mouth) becomes transparent; thin white livery text is kept (thickness test). Skill: cut-out step + pitfall.
 * Lettering style: imitate the reference lettering's typeface (user preference). Tested: reference serif `Mercedes-Benz` -> EB Garamond (SIL OFL) wght 450 for `RB20`; `wordmark.font_weight` (numeric variable-font weight) added to `compose.py`.

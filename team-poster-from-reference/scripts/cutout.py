@@ -3,7 +3,8 @@
 
   python3 scripts/cutout.py car_gen.jpg assets/car_cut.png [--bg-tol 7] [--sill-y N]
                             [--wheels cx,cy,r cx,cy,r] [--no-ground-cut] [--no-fill-holes]
-                            [--hole-white 225] [--hole-min-thickness 0.0035]
+                            [--hole-min-thickness 0.0035] [--hole-tol 8] [--hole-keep x0,y0,x1,y1 ...] [--hole-extra '#E0E1E1@x0,y0,x1,y1' ...]
+                            [--leak-open 0.0028]
 
 Run scripts/upscale.py first (input >= 2x the size the car gets on the poster), then:
 flood-fill the white background from the corners -> mask; keep the largest blob;
@@ -11,12 +12,20 @@ remove the generator's ground shadow (everything below the sill line except the
 tyre discs); then a SOFT sub-pixel alpha matte on the edge ring (colour un-mixing
 against the measured studio background) so edges are anti-aliased and free of white
 fringe.  --hard-alpha restores the old binary mask (jagged, do not use).
-ENCLOSED BACKGROUND (--fill-holes, default on): white studio background that is NOT connected to the outside
-(cockpit / halo opening of open-wheel cars, gap between a tyre and the wings/floor, rear-wing slots, open-top
-cars' cabin) survives the outer flood fill and used to be painted over as "car".  It is detected as flat near-white
-(min RGB >= --hole-white, low saturation) blobs that are THICK (the largest inscribed circle radius >=
---hole-min-thickness x car width, default 0.35 %, ~17 px at 4800 px) - white livery lettering / logos / tyre
-print have thin strokes and are kept.  The blobs are made transparent (+ a few px of light fringe).
+ENCLOSED BACKGROUND (--fill-holes, default on): studio background that is NOT connected to the outside
+(cockpit / halo opening of open-wheel cars, gap between a tyre and the wings/floor, rear-wing slots, windows /
+open-top cabins) survives the outer flood fill and used to be painted over as "car".  It is detected as pixels that
+equal the measured studio colour (within --hole-tol levels, neutral) forming THICK blobs (morphological opening with
+radius --hole-min-thickness x car width, default 0.35 %, ~17 px at 4800 px).  Painted white livery is shaded
+(~230-245, not studio colour) and white lettering / logos / thin stripes / tyre print are thinner than the opening, so
+they are kept.  Closed cars: the see-through window glass is often a flat light grey (e.g. 224) instead of white;
+pass its colour AND a box around the window (input-image pixels) with --hole-extra '#E0E1E1@x0,y0,x1,y1' (repeatable,
++-6 levels). The box is mandatory: the same grey also occurs in shaded white livery, which must not be cleared.
+PURE-WHITE LIVERY (a swoosh painted exactly the studio white, touching the roof line) cannot be told from background by
+colour: look at the check image and protect it with --hole-keep x0,y0,x1,y1 (repeatable; blob centre inside the box).
+The blobs are made transparent (+ a few px of light fringe).
+LEAK GUARD (--leak-open, default 0.28 % of the width): the OUTER flood fill can run into the car along pure-white livery
+stripes that touch the silhouette; thin background tentacles are cut off by an opening of the background mask.
 Printed as `hole cleared ...`; ALWAYS look at <out>_check.png (magenta) for white left inside the car, or for
 white livery parts that were wrongly removed (then raise --hole-min-thickness or pass --no-fill-holes).
 Writes  <out>.png  and  <out>.meta.json  with the geometry other scripts reuse
@@ -111,7 +120,10 @@ def main():
     ap.add_argument('--wheel-r-frac', type=float, default=0.078, help='tyre radius / car length if estimated')
     ap.add_argument('--no-ground-cut', action='store_true')
     ap.add_argument('--no-fill-holes', action='store_true', help='do not make enclosed white background regions transparent')
-    ap.add_argument('--hole-white', type=int, default=225, help='min RGB of a "studio white" hole pixel')
+    ap.add_argument('--leak-open', type=float, default=0.0028, help='outer flood fill can leak along thin pure-white livery stripes that touch the silhouette; background tentacles thinner than 2 x this x image width are cut off (0 = off)')
+    ap.add_argument('--hole-extra', action='append', default=[], help='#RRGGBB@x0,y0,x1,y1: flat grey of see-through glass, cleared like studio background inside the box; repeatable')
+    ap.add_argument('--hole-keep', action='append', default=[], help='x0,y0,x1,y1 (input pixels): a cleared blob whose centre lies in the box is white LIVERY and is kept; repeatable')
+    ap.add_argument('--hole-tol', type=int, default=8, help='a hole pixel must be within this many levels of the studio background colour')
     ap.add_argument('--hole-min-thickness', type=float, default=0.0035, help='min inscribed-circle radius of a hole, fraction of car width')
     ap.add_argument('--edge-erode', type=int, default=0, help='erode the binary mask first (px); the soft matte normally makes this unnecessary')
     ap.add_argument('--hard-alpha', action='store_true', help='old behaviour: binary mask + 3x3 blur (jagged edges!)')
@@ -124,7 +136,19 @@ def main():
     for seed in [(1, 1), (w - 2, 1), (1, h - 2), (w - 2, h - 2)]:
         cv2.floodFill(img.copy(), m, seed, 0, (t,) * 3, (t,) * 3,
                       4 | cv2.FLOODFILL_MASK_ONLY | cv2.FLOODFILL_FIXED_RANGE | (255 << 8))
-    alpha = np.where(m[1:-1, 1:-1] > 0, 0, 255).astype(np.uint8)
+    bgm0 = (m[1:-1, 1:-1] > 0).astype(np.uint8)
+    if n.leak_open > 0:
+        # white livery stripes/swooshes that reach the silhouette let the flood fill run INTO the car as thin
+        # tentacles: open the background mask (tentacles vanish), then give back the corners within r px
+        r = max(2, int(round(n.leak_open * w)))
+        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        op = cv2.morphologyEx(bgm0, cv2.MORPH_OPEN, ker)
+        back = cv2.dilate(op, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 3, 2 * r + 3)))
+        cut_px = int(((bgm0 > 0) & ~(back > 0)).sum())
+        bgm0 = (bgm0 & back).astype(np.uint8)
+        print('leak-open r=%d px: %d background px reassigned to the car (thin white tentacles)' % (r, cut_px))
+        m[1:-1, 1:-1] = np.where(bgm0 > 0, 255, 0)
+    alpha = np.where(bgm0 > 0, 0, 255).astype(np.uint8)
     k, lab, st, _ = cv2.connectedComponentsWithStats(alpha)
     alpha = np.where(lab == 1 + np.argmax(st[1:, cv2.CC_STAT_AREA]), 255, 0).astype(np.uint8)
 
@@ -168,20 +192,37 @@ def main():
             alpha[lab == i] = 255
     if not n.no_fill_holes:
         rgbh = img[..., ::-1].astype(int)
-        white = ((rgbh.min(2) >= n.hole_white) & ((rgbh.max(2) - rgbh.min(2)) < 14) & (alpha > 127)).astype(np.uint8)
-        dt = cv2.distanceTransform(white, cv2.DIST_L2, 5)
+        border = np.concatenate([rgbh[:12, :12].reshape(-1, 3), rgbh[:12, -12:].reshape(-1, 3),
+                                 rgbh[-12:, :12].reshape(-1, 3), rgbh[-12:, -12:].reshape(-1, 3)])
+        studio = np.median(border, 0)
+        # candidate = pixels that are the studio background colour (within hole_tol levels, neutral) inside the car mask.
+        # Painted white livery is shaded (~230-245); pure-white thin stripes/lettering are removed by the opening below.
+        near = np.abs(rgbh - studio).max(2) <= n.hole_tol
+        for hx in n.hole_extra:
+            col, box = hx.split('@')
+            x0, y0, x1, y1 = [int(v) for v in box.split(',')]
+            ec = np.array([int(col.lstrip('#')[i:i + 2], 16) for i in (0, 2, 4)])
+            inbox = np.zeros(near.shape, bool); inbox[y0:y1, x0:x1] = True
+            near |= (np.abs(rgbh - ec).max(2) <= 6) & inbox
+        cand = (near & ((rgbh.max(2) - rgbh.min(2)) < 14) & (alpha > 127)).astype(np.uint8)
         car_w_px = int(np.where(alpha > 127)[1].max() - np.where(alpha > 127)[1].min())
-        thick = max(6.0, n.hole_min_thickness * car_w_px)
-        kh, lh, sth, _ = cv2.connectedComponentsWithStats(white)
-        clear = np.zeros((h, w), np.uint8)
+        r_th = max(3, int(round(n.hole_min_thickness * car_w_px)))
+        core = cv2.morphologyEx(cand, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_th + 1, 2 * r_th + 1)))
+        # give back the rim of each thick blob (the opening rounds its corners): dilate by r_th inside the candidates
+        clear = (cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r_th + 3, 2 * r_th + 3))) > 0) & (cand > 0)
+        clear = clear.astype(np.uint8)
+        keep_boxes = [[int(v) for v in b_.split(',')] for b_ in n.hole_keep]
+        kh, lh, sth, _ = cv2.connectedComponentsWithStats(clear)
         for i in range(1, kh):
+            cx, cy = sth[i, 0] + sth[i, 2] / 2, sth[i, 1] + sth[i, 3] / 2
             if sth[i, cv2.CC_STAT_AREA] < 200:
-                continue
-            r_in = float(dt[lh == i].max())
-            if r_in >= thick:
-                clear[lh == i] = 1
-                print('hole cleared: bbox x%d y%d %dx%d area %d inscribed r %.0f px' % (
-                    sth[i, 0], sth[i, 1], sth[i, 2], sth[i, 3], sth[i, 4], r_in))
+                clear[lh == i] = 0
+            elif any(kx0 <= cx <= kx1 and ky0 <= cy <= ky1 for kx0, ky0, kx1, ky1 in keep_boxes):
+                clear[lh == i] = 0
+                print('white kept (--hole-keep): bbox x%d y%d %dx%d' % (sth[i, 0], sth[i, 1], sth[i, 2], sth[i, 3]))
+            else:
+                print('hole cleared: bbox x%d y%d %dx%d area %d (studio-white, thicker than %d px radius)' % (
+                    sth[i, 0], sth[i, 1], sth[i, 2], sth[i, 3], sth[i, 4], r_th))
         if clear.any():
             # light fringe around the cleared region (anti-aliased rim of the hole) - at most 6 px, light & neutral only
             lightpx = ((rgbh.min(2) >= 190) & ((rgbh.max(2) - rgbh.min(2)) < 24)).astype(np.uint8)

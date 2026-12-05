@@ -1,4 +1,11 @@
+
+## Unreleased
+- Default shadow is now a soft natural ground shadow (tyre contact + sill curtain + ambient falloff, multiplied onto the poster background). The old hard-edged band remains as `style: "flat"`.
 # Changelog
+
+## v3.2
+* `cutout.py`: hole fill rewritten - candidates are pixels equal to the measured studio colour (`--hole-tol`, replaces `--hole-white`) kept only where thick (morphological opening), so thin pure-white stripes connected to a window no longer get cleared with it and shaded white livery is kept. New: `--leak-open` (outer flood fill leaking along white stripes touching the silhouette), `--hole-extra '#RRGGBB@x0,y0,x1,y1'` (flat grey window glass), `--hole-keep x0,y0,x1,y1` (pure-white swoosh protection). SKILL.md documents them + `--sill-y` for generator shadow under splitters.
+* Found on BMW M4 GT3 DTM 2024 (white livery on a white studio background, closed cabin).
 
 ## v3.1
 * `cutout.py`: `--fill-holes` (default on): enclosed white studio background (cockpit/halo opening, gap between tyre and wing/floor, rear-wing slots, open-top cabins) is made transparent instead of being painted over as car. Detection = flat near-white (`--hole-white`, default 225) and thick (`--hole-min-thickness` x car width, default 0.35 %) so white lettering/logos/tyre print are kept; `--no-fill-holes` restores the old behaviour. Each cleared hole is printed.

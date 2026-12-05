@@ -1,8 +1,11 @@
 ---
 name: team-poster-from-reference
-description: Use when someone gives a reference racing-team poster/wallpaper (colour block + team logo/name row + big lettering behind the car + flat side-view race car) and a side-view photo of a team car or model and wants the same design remade for that team.
+description: >-
+  Use when someone gives a reference racing-team poster/wallpaper (colour block
+  + team logo/name row + big lettering behind the car + flat side-view race car)
+  and a side-view photo of a team car or model and wants the same design remade
+  for that team.
 ---
-
 > Scripts: `scripts/` sits next to this SKILL.md. If it is missing, get the full folder from https://github.com/Gsyi521/car-poster-skill/tree/main/team-poster-from-reference (clone https://github.com/Gsyi521/car-poster-skill) and run from that folder.
 
 # team-poster-from-reference
@@ -62,9 +65,12 @@ folder. Work in a scratch folder, e.g. `work/<team>/`, with `assets/` and `fonts
    first/last letter hidden <= 15 %, total <= 15 %). Find the airbox centre from the car's alpha profile
    (highest columns), set `wordmark.center_x` to it and tune `bottom_y` (baseline) until `overlap_px_at_roof`
    equals the reference overlap. (Replaces the older "shift sideways to avoid the airbox" rule.)
-6. **Shadow = copy the reference's shadow EXACTLY**: flat, solid, hard-edged single-colour band (no blur,
-   no gradient, no lighter ring), bottom edge flush with the tyre line, nothing below it; colour and
-   left/right tips as fractions of the car width from `measure_ref.py`. (`shadow.style: "flat"` only.)
+6. **Shadow = the generator side-view's OWN shadow (DEFAULT).** Same method as
+   car-poster-from-reference: keep `car_gen.jpg` and use `shadow.style: "extract"` so the poster
+   gets that render's real contact patch, sill curtain and ambient falloff, aligned to the poster
+   car. Multiply as black onto the poster background. `style: "soft"` is the procedural fallback
+   only when no generator image is kept. `style: "flat"` only if the user asks for the old hard
+   band. Do NOT paint a solid grey pill.
 7. **Car = flat, clean side view of THIS car** in its real livery, facing the same way as the reference,
    whole car incl. front and rear wing, no display case / reflections.
 8. **Sharp, anti-aliased output - no jaggies.** Upscale the generated car (`upscale.py --scale 4` for
@@ -85,7 +91,7 @@ Then LOOK and measure by hand (crops saved under NEW names - the viewer caches b
   column range) -> `cap_height`; its colour; its x span / centre.
 * **Roof overlap:** baseline minus the car's top at the lettering centre (zoom with a 10 px grid).
   AMG team reference: cap 2064-2215 (cap height ~150), roof top ~2183 -> overlap ~30 px.
-* Shadow: crop tyre line -90 ... +40 and both ends, check it is the flat band.
+* Shadow: for the *reference*, crop the tyre line to note layout geometry. For the result, use the generator side-view's own shadow (rule 6), not a copy of a flat reference band.
 `examples/reference_spec.example.json` is the AMG team reference's output.
 
 ## Step 2 - assets
@@ -120,19 +126,28 @@ python3 scripts/upscale.py work/car_gen.jpg work/car_gen_hr.png --scale 4 [--dow
 python3 scripts/cutout.py work/car_gen_hr.png work/assets/car_cut.png
 python3 scripts/recolor.py work/assets/car_cut.png work/assets/car_final.png --sample-only
 ```
-`cutout.py` also clears ENCLOSED white background (`--fill-holes`, default on): the cockpit / halo opening, the
-gap between the front tyre and the wing/floor, rear-wing slots, the airbox mouth. It prints `hole cleared: ...`.
-Look at `car_cut_check.png` (magenta) at full resolution and zoom every gap (front end, cockpit, under the
-floor, rear wing): no halo, wings/tyres whole, generator shadow gone, NO WHITE left inside the car, no white
-livery text (ORACLE, Mobil 1, tyre print) removed. Tune `--hole-white` / `--hole-min-thickness` if needed. A livery is
-not recoloured (`--sample-only`), unless the generator drifted from the real colour.
+`cutout.py` also clears ENCLOSED studio background (`--fill-holes`, default on): cockpit / halo opening, the
+gap between the front tyre and the wing/floor, rear-wing slots, airbox mouth, see-through windows. It prints
+`hole cleared: ...` for every blob. Look at `car_cut_check.png` (magenta) at full resolution and zoom every gap
+(front end, cockpit/windows, under the floor, rear wing): no halo, wings/tyres whole, generator shadow gone, NO WHITE
+left inside the car, no white livery (text, swooshes, stripes) removed. Tools when it is not right:
+* a hole must equal the studio colour (`--hole-tol`, default 8) AND be thicker than `--hole-min-thickness`; painted
+  white (shaded ~230-245) and thin stripes survive. The outer flood fill can leak along pure-white stripes that touch
+  the silhouette: `--leak-open` (default on) cuts such tentacles.
+* window glass is often flat light grey (e.g. 224), not white: `--hole-extra '#E0E1E1@x0,y0,x1,y1'` (colour AND a box
+  around the window, input pixels; the box is mandatory because shaded white livery has the same grey).
+* a swoosh painted exactly studio-white (touching the roof line) is wrongly cleared: protect it with
+  `--hole-keep x0,y0,x1,y1` (blob centre inside the box).
+* generator ground shadow left between a low splitter/diffuser and the tyre line (sill_y detected too low): pass
+  `--sill-y <underside of the body in source px>`; everything under it except the tyre discs is removed.
+A livery is not recoloured (`--sample-only`), unless the generator drifted from the real colour (`--target HEX`).
 
 ## Step 3 - compose
 Copy `params.example.json` (AMG team reference numbers) to `work/params.json` and refill every value
 from step 1: `canvas`, `block` (height, radius, team hex), `row` (center_y, logo_height, gaps, slash,
 cap_height, baseline_y, text_color = `text_color`, text = team name), `wordmark` (image+width or
 text+font+cap_height; `color`; `center_x`; `bottom_y` = baseline), `car` (width = band_x1-band_x0 incl.
-wings, x = band_x0, bottom_y so tyres land on `bottom_dark_y`), `shadow` (`color`, `x0_frac`, `x1_frac`).
+wings, x = band_x0, bottom_y so tyres land on `bottom_dark_y`), `shadow` (default `{"enabled": true, "style": "extract", "extract_from": "car_gen.jpg"}`; `soft` fallback; `flat` only if asked).
 ```
 python3 scripts/compose.py work/params.json work/out.png
 ```
@@ -147,7 +162,7 @@ New prefix every round. FIX rows must be empty; then view `cmp_small.png`, `cmp_
 `cmp_edges.png` and crops of the row and the lettering. Tolerances as in the car skill (block +-4/8 px,
 row centre +-6, logo height +-15 %, gaps +-8, baseline +-6, title-word colour sum diff <= 40, tyre y +-6,
 car width +-3 %, roof overlap +-15 px, lettering hidden <= 30 % total / 35 % per end letter (aim <= 15 %
-for legibility), shadow rows, source/poster >= 1.5, stair-steps p95 <= 0.25). INFO rows (block colour,
+for legibility), soft-shadow sanity rows (or flat-band rows if style=flat), source/poster >= 1.5, stair-steps p95 <= 0.25). INFO rows (block colour,
 row width, graphic width/centre/top) are expected to differ - but check the lettering cap height
 against the reference by hand.
 
@@ -160,7 +175,8 @@ narrower lettering than a long reference word, AI-generated livery details).
 ## Pitfalls
 * White left INSIDE the car (cockpit/halo opening, gap between tyre and front wing/diffuser, rear-wing slot, airbox mouth):
   enclosed background survives the outer flood fill; `cutout.py` clears it by default (`--fill-holes`). Always check
-  `car_cut_check.png` zoomed; a vanished white livery panel means raise `--hole-min-thickness` or `--no-fill-holes`.
+  `car_cut_check.png` zoomed; a vanished white livery panel: `--hole-keep x0,y0,x1,y1`, raise `--hole-min-thickness`, or `--no-fill-holes`;
+  window glass left grey: `--hole-extra`; ground shadow left under the splitter: `--sill-y`.
 * White-on-navy lockup on a grey row: strip the panel and `--map` white -> dark, otherwise white text vanishes.
 * compare's "darkest colour" is the logo; the title colour check uses the word segments (`text_color`).
 * Thin F1 parts (front wing, floor edge, wheel tethers): use `--scale 4` upscale or the stair-step metric
@@ -168,5 +184,5 @@ narrower lettering than a long reference word, AI-generated livery details).
 * Lettering words with descenders/serifs: measure cap height on a capital without descender.
 * Short lettering (4 chars like RB20) is much narrower than a long reference word at the same cap height: keep the
   cap height, centre it over the airbox (rule 5) and mention the width difference in the report.
-* The reference shadow colour differs per reference (BMW #1C1C1C, AMG team #1E1E1E): always take it from `measure_ref.py`.
+* Default shadow is the generator image's own (`style: "extract"`, keep `car_gen.jpg`). Use `style: "flat"` with the reference shadow colour from `measure_ref.py` only when the user asks for the old hard band (BMW #1C1C1C, AMG team #1E1E1E, etc.). Use `style: "soft"` only if the generator image was not kept.
 * Viewer caches images by path: new file names for every crop.

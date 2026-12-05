@@ -47,7 +47,10 @@
   },
   "shadow": {
     "enabled": true,
-    "style": "flat",
-    "color": "#1C1C1C"
+    "style": "extract",
+    "extract_from": "car_gen.jpg",
+    "extract_gain": 1.0,
+    "opacity": 1.0,
+    "_comment": "extract (default) = the generator side-view's own shadow; soft = procedural fallback; flat = legacy hard band"
   }
 }

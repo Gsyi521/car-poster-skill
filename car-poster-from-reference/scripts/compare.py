@@ -94,10 +94,51 @@ def main():
         row('brand graphic top y (INFO: wordmark is flatter than a logo)', A['graphic_top']['y'], B['graphic_top']['y'], 0, info=True)
         row('brand graphic centre x', A['graphic_top']['cx'], B['graphic_top']['cx'], 0.06 * W, info=True)
         row('brand graphic top width (wordmark vs reference logo)', A['graphic_top']['x1'] - A['graphic_top']['x0'], B['graphic_top']['x1'] - B['graphic_top']['x0'], 0, info=True)
-    # --- shadow: must be the reference's flat, hard-edged band (no blur / halo) ---
+    # --- shadow checks: flat band when the result still has one; soft natural otherwise ---
     SA = A.get('shadow')
     SB = measure(n.res, twin=ns if os.path.exists(ns) else None).get('shadow') if os.path.exists(ns) else None
-    if SA and SB:
+    # Detect soft vs flat on the RESULT: a soft shadow has a blurred bottom edge and/or
+    # a non-trivial soft skirt below the tyre line. Params may also declare the style.
+    params_style = None
+    for cand in (n.res.rsplit('.', 1)[0] + '_params.json',
+                 os.path.join(os.path.dirname(n.res) or '.', 'params.json')):
+        if os.path.exists(cand):
+            try:
+                params_style = json.load(open(cand)).get('shadow', {}).get('style')
+            except Exception:
+                pass
+            if params_style:
+                break
+    soft = (params_style in ('soft', 'extract')) or (
+        SB is not None and (SB.get('edge_rows_midpoint', 0) > 3 or SB.get('nonbg_px_below_tyre_line', 0) > 40))
+    if soft and SB:
+        # Soft / extract: sanity checks only (do NOT require a flat hard band).
+        rows.append(('shadow style', params_style or 'soft-detected', 'soft', 'INFO'))
+        # tips should still reach near / past the overhangs (x0_frac slightly negative or small)
+        row('soft shadow left tip x (frac of car; expect ~-0.05..0.05)', -0.02, SB['x0_frac'], 0.08, info=True)
+        row('soft shadow right tip x (frac of car; expect ~0.95..1.05)', 1.02, SB['x1_frac'], 0.08, info=True)
+        # soft skirt may extend a little below the tyre line, but not a huge puddle.
+        # measure_ref's nonbg_px counts every slightly-darkened bg pixel (huge for soft),
+        # so instead estimate vertical extent from bottom_y vs car tyre line + edge blur.
+        bys = SB.get('bottom_y') or {}
+        tyre = B.get('car', {}).get('bottom_dark_y') or A.get('car', {}).get('bottom_dark_y')
+        extents = []
+        for k_ in ('0.25', '0.5', '0.75'):
+            if bys.get(k_) is not None and tyre is not None:
+                extents.append(bys[k_] - tyre)
+        skirt_rows = max(extents) if extents else SB.get('edge_rows_midpoint', 0)
+        # allow up to ~0.12 * wheel-ish ≈ 0.03 * canvas height, and at least the blur rows
+        lim = max(25 * s, 0.03 * A['height'])
+        rows.append(('soft shadow skirt below tyre line (rows; soft OK up to ~0.03*H)', '-', skirt_rows,
+                     'OK' if skirt_rows <= lim else 'FIX', None, round(lim, 1)))
+        # darkness: measured shadow colour should be darker than the bg (sum RGB small-ish)
+        sc = SB.get('color', '#888888')
+        dark = sum(hx(sc))
+        rows.append(('soft shadow darkness (sum RGB of densest shadow; expect <= 120)', '-', dark,
+                     'OK' if dark <= 120 else 'FIX', None, 120))
+        rows.append(('soft shadow edge blur rows (expect > 0)', SA.get('edge_rows_midpoint') if SA else 0,
+                     SB.get('edge_rows_midpoint', 0), 'OK' if SB.get('edge_rows_midpoint', 0) >= 1 else 'FIX', None, 1))
+    elif SA and SB:
         rows.append(('shadow colour (flat, single colour)', SA['color'], SB['color'], 'OK' if cdist(SA['color'], SB['color']) <= 24 else 'FIX', None, 24))
         for k_, nm in (('0.25', '25 %'), ('0.5', '50 %'), ('0.75', '75 %')):
             if SA['bottom_y'][k_] and SB['bottom_y'][k_]:
