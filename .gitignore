@@ -1,3 +1,5 @@
 models/*.onnx
 __pycache__/
 work/
+**/models/*.onnx
+**/work/

@@ -3,6 +3,8 @@ name: car-poster-from-reference
 description: Use when the user gives a reference poster/wallpaper (brand colour block + logo row + brand lettering + car + title) and a side-view photo of another car or model car and wants the SAME design remade for that car - measure the reference, build assets, generate a flat side-view car, compose, compare and iterate until the layout matches.
 ---
 
+> Scripts: `scripts/` sits next to this SKILL.md. If it is missing, get the full folder from https://github.com/Gsyi521/car-poster-skill/tree/main/car-poster-from-reference (clone https://github.com/Gsyi521/car-poster-skill) and run from that folder.
+
 # car-poster-from-reference
 
 Remake a reference car poster (typical: phone wallpaper with a rounded colour block on top,

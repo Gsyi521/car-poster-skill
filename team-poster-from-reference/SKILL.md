@@ -1,0 +1,154 @@
+---
+name: team-poster-from-reference
+description: Use when someone gives a reference racing-team poster/wallpaper (colour block + team logo/name row + big lettering behind the car + flat side-view race car) and a side-view photo of a team car or model and wants the same design remade for that team.
+---
+
+> Scripts: `scripts/` sits next to this SKILL.md. If it is missing, get the full folder from https://github.com/Gsyi521/car-poster-skill/tree/main/team-poster-from-reference (clone https://github.com/Gsyi521/car-poster-skill) and run from that folder.
+
+# team-poster-from-reference
+
+Remake a reference **racing-team** poster (phone wallpaper: rounded colour block on top, a centred
+"logo / name" row, big lettering behind the car's roof, a flat side-view race car with a flat ground
+shadow) for another team and car, from only:
+
+* **(a)** the reference poster image, and
+* **(b)** a side-view photo of the team's car (a 1:43 / 1:18 model in a display case is fine),
+* plus the team name and what goes behind the roof (ask the user if not given).
+
+This is the team variant of `car-poster-from-reference` (same scripts, same pipeline). Only the
+layout **semantics** change:
+
+| element | car poster | team poster (this skill) |
+|---|---|---|
+| top colour block | car body colour | **team primary colour** (official brand colour, checked against the livery) |
+| row logo | car brand crest | **team logo / lockup** (official vector; recolour white-on-dark parts dark for the grey row) |
+| row text | model name | **team name** (e.g. `Oracle Red Bull Racing`) |
+| roof lettering | car brand wordmark | **free parameter `wordmark`**: whatever the user names - the car's manufacturer, the title sponsor, or the model name (e.g. `RB20`); an official wordmark SVG **or** plain text + font |
+
+All scripts are plain `python3` (Pillow + numpy; `opencv-python-headless` for cut-out; `cairosvg` for
+SVG logos; `onnxruntime` for Real-ESRGAN - see `requirements.txt`). Paths are relative to this skill
+folder. Work in a scratch folder, e.g. `work/<team>/`, with `assets/` and `fonts/` inside it.
+
+## HARD RULES (from user feedback - never break them)
+
+1. **Match the reference layout strictly ("严格参照参考图").** Same canvas, block height/radius, row
+   position/size/gaps, text style, car size/position/facing, lettering height, shadow. Measure (step 1),
+   never eyeball. When in doubt, the reference wins over "looks nice".
+2. **Top block = team primary colour.** Take the hex from the official team logo/brand asset (e.g. the
+   navy panel of the team lockup SVG) and check it reads like the livery's main colour. Do not use
+   the reference's hex. Write it as an explicit hex in `block.color` (or `"auto"` = car body median if
+   the user wants the body colour).
+3. **Row = official team logo + thin slash + bold-italic team name**, text colour / cap height /
+   baseline / gaps measured from the reference. Use the user's logo reference to pick the right
+   lockup and fetch the OFFICIAL vector (Wikimedia Commons, worldvectorlogo, brand press kit) -
+   never upscale a small PNG. A lockup made for a dark panel: strip the panel
+   (`prep_asset.py --strip-bg-color`) and map its white parts to the reference logo colour
+   (`--map "#fff=#000000"`); keep brand colours (red/yellow) as they are. Height = reference logo
+   height within +15 % (stacked lockups need the upper end to stay legible).
+4. **Roof lettering = exactly what the user asked for**, official form: an official wordmark SVG of the
+   named brand, or - for a model name / plain word - text in a typeface that fits the team identity,
+   with a free/OFL font (state font + licence). Same colour as the reference lettering, same CAP HEIGHT
+   as the reference lettering (measure the capital letter top to baseline), same occlusion: the car's
+   top covers the bottom of the letters by the reference amount (`--roof-overlap`). Never a recoloured
+   copy of the reference's brand lettering.
+5. **Open-wheel / low cars (F1, IndyCar, LMP):** the "roof" is the halo / cockpit / engine cover; the
+   airbox and fins stick up much higher. Keep every letter legible: put the bottom of the lettering
+   behind the halo/engine-cover line so it overlaps by the reference amount, and if the airbox would
+   hide part of a letter, shift `center_x` (to the cockpit side) or change the size until compose's
+   `layout` line shows first/last letter hidden <= 15 % and total hidden <= 15 %. Report the shift.
+6. **Shadow = copy the reference's shadow EXACTLY**: flat, solid, hard-edged single-colour band (no blur,
+   no gradient, no lighter ring), bottom edge flush with the tyre line, nothing below it; colour and
+   left/right tips as fractions of the car width from `measure_ref.py`. (`shadow.style: "flat"` only.)
+7. **Car = flat, clean side view of THIS car** in its real livery, facing the same way as the reference,
+   whole car incl. front and rear wing, no display case / reflections.
+8. **Sharp, anti-aliased output - no jaggies.** Upscale the generated car (`upscale.py --scale 4` for
+   thin open-wheel cars, >= 2 otherwise), soft matte cut-out (`cutout.py`, never `--hard-alpha`),
+   premultiplied LANCZOS downsampling in compose (colour-only sharpening). compare.py FIXes
+   `source/poster < 1.5` and lower-edge stair-steps p95 > 0.25 px; look at `cmp_edges.png`.
+9. Always finish with the side-by-side compare; fix every `FIX` row (max ~4 rounds).
+
+## Step 1 - deconstruct the reference
+```
+python3 scripts/measure_ref.py ref.jpg --out work/ref_spec.json
+```
+Gives canvas, background, block `{color,height,radius}`, row band (segments = logo / slash / each word,
+`text_color` = colour of the title words, `darkest_color` = whole row incl. logo), car band
+(`car.bottom_dark_y` tyre bottom, `band_x0/x1` incl. wings), `shadow` (colour, x0_frac/x1_frac, bottom y).
+Then LOOK and measure by hand (crops saved under NEW names - the viewer caches by path):
+* **Lettering:** cap top and baseline of a capital (e.g. the "M" left of the car: dark rows in that
+  column range) -> `cap_height`; its colour; its x span / centre.
+* **Roof overlap:** baseline minus the car's top at the lettering centre (zoom with a 10 px grid).
+  AMG team reference: cap 2064-2215 (cap height ~150), roof top ~2183 -> overlap ~30 px.
+* Shadow: crop tyre line -90 ... +40 and both ends, check it is the flat band.
+`examples/reference_spec.example.json` is the AMG team reference's output.
+
+## Step 2 - assets
+**a) Team logo (row).**
+```
+python3 scripts/fetch_commons.py search "<team> logo"
+curl -L -o work/assets/team.svg https://cdn.worldvectorlogo.com/logos/<team-slug>.svg
+python3 scripts/prep_asset.py work/assets/team.svg work/assets/team_logo.png --strip-bg-color "#001e3c" --map "#fff=#000000"
+```
+View it on the grey background; compare with the user's logo reference (same lockup/version).
+
+**b) Roof lettering.** Either an official wordmark
+(`prep_asset.py wordmark.svg wordmark.png`, then `wordmark.image`) or text:
+```
+curl -L -o work/fonts/BarlowCondensed-Bold.ttf https://github.com/google/fonts/raw/main/ofl/barlowcondensed/BarlowCondensed-Bold.ttf
+```
+`wordmark: {"text": "RB20", "font": "fonts/BarlowCondensed-Bold.ttf", "cap_height": <ref cap>, "color": <ref>}`.
+Pick a face matching the team (bold condensed sans for Red Bull/F1 style, geometric sans for
+ORACLE-like, serif if the reference uses one for the same role and the team has no style). Free fonts only.
+
+**c) Team-name font**: bold italic sans as in the reference (compose auto-finds Open Sans Bold Italic).
+
+**d) Car illustration.** Image generator, the photo as reference:
+> Clean high-detail automotive illustration of the exact <car> in the reference photo: <year team car>, in its real livery: <main colour, key graphics, sponsor names, tyre markings>. Perfect orthographic side profile, car facing <LEFT|RIGHT> (same as the reference poster), whole car visible and centred, filling about 92 % of the image width. Studio configurator render, soft even lighting, crisp edges. Plain solid pure white background, no ground, no shadow, no display case, no reflections.
+
+16:9. Check facing (flip if needed), whole car, livery right. Then:
+```
+python3 scripts/upscale.py work/car_gen.jpg work/car_gen_hr.png --scale 4 [--download]
+python3 scripts/cutout.py work/car_gen_hr.png work/assets/car_cut.png
+python3 scripts/recolor.py work/assets/car_cut.png work/assets/car_final.png --sample-only
+```
+Look at `car_cut_check.png` (magenta): no halo, wings/tyres whole, generator shadow gone. A livery is
+not recoloured (`--sample-only`), unless the generator drifted from the real colour.
+
+## Step 3 - compose
+Copy `params.example.json` (AMG team reference numbers) to `work/params.json` and refill every value
+from step 1: `canvas`, `block` (height, radius, team hex), `row` (center_y, logo_height, gaps, slash,
+cap_height, baseline_y, text_color = `text_color`, text = team name), `wordmark` (image+width or
+text+font+cap_height; `color`; `center_x`; `bottom_y` = baseline), `car` (width = band_x1-band_x0 incl.
+wings, x = band_x0, bottom_y so tyres land on `bottom_dark_y`), `shadow` (`color`, `x0_frac`, `x1_frac`).
+```
+python3 scripts/compose.py work/params.json work/out.png
+```
+The `layout` line prints the lettering's hidden % (total / first / last letter) and
+`overlap_px_at_roof`; tune `bottom_y` until the overlap equals the reference, then `center_x`/size per rule 5.
+
+## Step 4 - review loop (max 4 rounds)
+```
+python3 scripts/compare.py ref.jpg work/out.png work/cmp1 --roof-overlap <ref overlap px>
+```
+New prefix every round. FIX rows must be empty; then view `cmp_small.png`, `cmp_shadow.png`,
+`cmp_edges.png` and crops of the row and the lettering. Tolerances as in the car skill (block +-4/8 px,
+row centre +-6, logo height +-15 %, gaps +-8, baseline +-6, title-word colour sum diff <= 40, tyre y +-6,
+car width +-3 %, roof overlap +-15 px, lettering hidden <= 30 % total / 35 % per end letter (aim <= 15 %
+for legibility), shadow rows, source/poster >= 1.5, stair-steps p95 <= 0.25). INFO rows (block colour,
+row width, graphic width/centre/top) are expected to differ - but check the lettering cap height
+against the reference by hand.
+
+## Step 5 - outputs
+`<team>_wallpaper.png` (reference size), `compare_small.png`, `compare.png`, `shadow_compare.png`,
+`edge_zoom.png`. Report: colours (block hex + source, text hex, lettering hex), logo/wordmark/font
+sources + licences, rounds and fixes, honest deviations (lettering narrower than a long reference word,
+off-centre shift for an airbox, AI-generated livery details).
+
+## Pitfalls
+* White-on-navy lockup on a grey row: strip the panel and `--map` white -> dark, otherwise white text vanishes.
+* compare's "darkest colour" is the logo; the title colour check uses the word segments (`text_color`).
+* Thin F1 parts (front wing, floor edge, wheel tethers): use `--scale 4` upscale or the stair-step metric
+  may FIX at ~0.26 px.
+* Lettering words with descenders/serifs: measure cap height on a capital without descender.
+* The reference shadow colour differs per reference (BMW #1C1C1C, AMG team #1E1E1E): always take it from `measure_ref.py`.
+* Viewer caches images by path: new file names for every crop.

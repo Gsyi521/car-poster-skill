@@ -1,0 +1,55 @@
+{
+ "_comment": "Oracle Red Bull Racing RB20 on the AMG GT3 'Max Verstappen' team reference (1440x3120). Every number comes from measure_ref.py / manual measurement of THAT reference; refill all of them for another reference.",
+ "canvas": {
+  "width": 1440,
+  "height": 3120,
+  "bg": "#D2D2D2"
+ },
+ "block": {
+  "height": 1084,
+  "radius": 65,
+  "color": "#001E3C"
+ },
+ "row": {
+  "center_y": 1485.5,
+  "logo": "assets/team_logo.png",
+  "logo_height": 90,
+  "gap_logo_slash": 18,
+  "slash": {
+   "dx": 46,
+   "height": 110,
+   "width": 3,
+   "center_y": 1485.5
+  },
+  "gap_slash_text": 43,
+  "text": "Oracle Red Bull Racing",
+  "font": "auto",
+  "font_variation": "Bold Italic",
+  "cap_height": 56,
+  "baseline_y": 1509,
+  "text_color": "#343434",
+  "italic_shear": 0
+ },
+ "wordmark": {
+  "text": "RB20",
+  "font": "fonts/BarlowCondensed-Bold.ttf",
+  "color": "#000000",
+  "cap_height": 150,
+  "center_x": 630,
+  "bottom_y": 2358
+ },
+ "car": {
+  "image": "assets/car_final4.png",
+  "width": 1411,
+  "x": 16,
+  "bottom_y": 2568,
+  "sharpen": true
+ },
+ "shadow": {
+  "enabled": true,
+  "style": "flat",
+  "color": "#1E1E1E",
+  "x0_frac": 0.0184,
+  "x1_frac": 0.945
+ }
+}
